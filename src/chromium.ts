@@ -179,6 +179,7 @@ let lastTouchMs = 0;
 const IDLE_MS = 30000;
 let starting: Promise<void> | null = null;
 let sigHooked = false;
+const activeStderrReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
 
 // Serialize all CDP page work so concurrent tool calls (e.g.
 // Promise.all([inspect(t=100), inspect(t=400)])) never race on the
@@ -272,6 +273,13 @@ async function waitForProcExit(proc: SpawnProc, timeoutMs: number): Promise<bool
 }
 
 async function terminateProc(proc: SpawnProc | null): Promise<void> {
+  for (const r of [...activeStderrReaders]) {
+    try {
+      await r.cancel();
+    } catch {
+      // ignore
+    }
+  }
   if (!proc) return;
   try {
     proc.kill();
@@ -381,21 +389,25 @@ async function readBrowserEndpoint(proc: ReturnType<typeof Bun.spawn>): Promise<
           try {
             const stream = stderr as unknown as ReadableStream<Uint8Array>;
             void (async () => {
+              let bg: ReadableStreamDefaultReader<Uint8Array> | null = null;
               try {
-                const bg = stream.getReader();
+                bg = stream.getReader();
+                activeStderrReaders.add(bg);
                 for (;;) {
                   const res = await bg.read();
-                  if (res.done) {
-                    try {
-                      bg.releaseLock();
-                    } catch {
-                      // ignore
-                    }
-                    break;
-                  }
+                  if (res.done) break;
                 }
               } catch {
                 // process exited or stream closed
+              } finally {
+                try {
+                  if (bg) {
+                    activeStderrReaders.delete(bg);
+                    bg.releaseLock();
+                  }
+                } catch {
+                  // ignore
+                }
               }
             })();
           } catch {
