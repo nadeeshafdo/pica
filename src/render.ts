@@ -1,6 +1,7 @@
 import { Resvg } from "@resvg/resvg-js";
+import { existsSync } from "node:fs";
 
-let resolvedFonts: { sans: string; serif: string; mono: string } | null = null;
+let resolvedFonts: { sans: string; serif: string; mono: string; files: string[] } | null = null;
 
 function probeFont(request: string): string | null {
   try {
@@ -14,14 +15,36 @@ function probeFont(request: string): string | null {
   }
 }
 
-function resolveFontFamilies(): { sans: string; serif: string; mono: string } {
+function probeFontFile(request: string): string | null {
+  try {
+    const proc = Bun.spawnSync(["fc-match", request, "--format", "%{file}"]);
+    if (proc.exitCode !== 0) return null;
+    const out = Buffer.from(proc.stdout).toString().trim().split("\n")[0]?.trim();
+    return out && out.length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveFontFamilies(): { sans: string; serif: string; mono: string; files: string[] } {
   if (resolvedFonts) return resolvedFonts;
   // Prefer DejaVu (metric-stable, widely present); otherwise use whatever
   // fontconfig resolves for the generic alias. Resolved once per process.
   const sans = probeFont("DejaVu Sans") ?? probeFont("sans-serif") ?? "DejaVu Sans";
   const serif = probeFont("DejaVu Serif") ?? probeFont("serif") ?? "DejaVu Serif";
   const mono = probeFont("DejaVu Sans Mono") ?? probeFont("monospace") ?? "DejaVu Sans Mono";
-  resolvedFonts = { sans, serif, mono };
+  const files: string[] = [];
+  for (const req of ["DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono", sans, serif, mono]) {
+    const p = probeFontFile(req);
+    if (p && !files.includes(p)) {
+      try {
+        if (existsSync(p)) files.push(p);
+      } catch {
+        // ignore missing paths
+      }
+    }
+  }
+  resolvedFonts = { sans, serif, mono, files };
   return resolvedFonts;
 }
 
@@ -55,6 +78,19 @@ function buildResvg(svgText: string, scale: number): Resvg {
     });
   }
   const f = resolveFontFamilies();
+  if (f.files.length > 0) {
+    return new Resvg(input, {
+      fitTo: { mode: "zoom", value: s },
+      font: {
+        loadSystemFonts: false,
+        fontFiles: f.files,
+        defaultFontFamily: f.sans,
+        sansSerifFamily: f.sans,
+        serifFamily: f.serif,
+        monospaceFamily: f.mono,
+      },
+    });
+  }
   return new Resvg(input, {
     fitTo: { mode: "zoom", value: s },
     font: {
