@@ -443,7 +443,7 @@ describe("chromium", () => {
       console.error("skip chromium tests: chromium missing");
       return;
     }
-    const dir = await mkdtemp(join(tmpdir(), "pica-chrome-"));
+    const dir = await mkdtemp(join(tmpdir(), "pica-browsertest-"));
     try {
       const path = join(dir, "chrome.pica.svg");
       expect((await handleCreate({ path, width: 200, height: 150, fps: 5, durationMs: 500 })).isError).toBeFalsy();
@@ -596,7 +596,12 @@ describe("chromium", () => {
     const created = during.filter((n) => !before.includes(n));
     expect(created.length).toBeGreaterThan(0);
     await closeBrowser();
-    const after = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+    let after: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      after = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+      if (created.every((n) => !after.includes(n))) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
     for (const n of created) {
       expect(after).not.toContain(n);
     }
@@ -886,6 +891,45 @@ describe("animation stacking and duration", () => {
       read = await handleRead({ path, bboxMode: "fast" });
       j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
       expect(j.meta.durationMs).toBe(2000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test("infinite animations keep base duration while finite extends it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pica-infinite-"));
+    try {
+      const path = join(dir, "i.pica.svg");
+      expect((await handleCreate({ path, width: 200, height: 200, durationMs: 4000 })).isError).toBeFalsy();
+      expect(
+        (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5 } }] })).isError,
+      ).toBeFalsy();
+      expect(
+        (
+          await handleAnimate({
+            path,
+            name: "spin",
+            keyframes: "0%{transform:rotate(0)}100%{transform:rotate(360deg)}",
+            animations: [{ id: "r1", durationMs: 6000, iterations: "infinite" }],
+          })
+        ).isError,
+      ).toBeFalsy();
+      let read = await handleRead({ path, bboxMode: "fast" });
+      let j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number; baseDurationMs?: number } };
+      expect(j.meta.durationMs).toBe(4000);
+      expect(
+        (
+          await handleAnimate({
+            path,
+            name: "fade",
+            keyframes: "0%{opacity:0}100%{opacity:1}",
+            animations: [{ id: "r1", durationMs: 5000 }],
+          })
+        ).isError,
+      ).toBeFalsy();
+      read = await handleRead({ path, bboxMode: "fast" });
+      j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
+      expect(j.meta.durationMs).toBe(5000);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -566,7 +566,7 @@ function parseEntryTiming(entry: string): { durationMs: number; delayMs: number;
   const delayMs = times[1] ?? 0;
   let iterations = 1;
   if (/infinite/i.test(entry)) {
-    iterations = 1;
+    iterations = Number.POSITIVE_INFINITY;
   } else {
     const withoutTimes = entry.replace(/(\d+(?:\.\d+)?)(ms|s)\b/gi, " ");
     const withoutFuncs = withoutTimes.replace(/\([^)]*\)/g, " ");
@@ -596,7 +596,9 @@ function recalcDurationMs(css: string, baseDurationMs: number): number {
     if (!decl) continue;
     for (const entry of splitAnimationList(decl)) {
       if (!entry.trim()) continue;
+      if (/infinite/i.test(entry)) continue;
       const { durationMs, delayMs, iterations } = parseEntryTiming(entry);
+      if (!Number.isFinite(iterations)) continue;
       const end = delayMs + durationMs * iterations;
       if (end > maxEnd) maxEnd = end;
     }
