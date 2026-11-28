@@ -43,7 +43,7 @@ import {
   exportStaticRasterAtTime,
   exportSvgClean,
 } from "./export.js";
-import { setCurrentSvg } from "./preview.js";
+import { getPreviewUrl, setCurrentSvg } from "./preview.js";
 
 // ---------- Zod schemas ----------
 
@@ -180,6 +180,11 @@ function errText(message: string): ToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
 
+function previewField(): { previewUrl?: string } {
+  const url = getPreviewUrl();
+  return url ? { previewUrl: url } : {};
+}
+
 // ---------- Handlers ----------
 
 export async function handleCreate(input: z.input<typeof CreateSchema>): Promise<ToolResult> {
@@ -208,6 +213,7 @@ export async function handleCreate(input: z.input<typeof CreateSchema>): Promise
       background,
       fps,
       durationMs,
+      ...previewField(),
     });
   } catch (e) {
     return errText(`pica_create failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -257,6 +263,7 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
       nodes,
       count: nodes.length,
       bboxMode,
+      ...previewField(),
     };
     if (tree) out["tree"] = parsed.nodesTree;
     if (includeRaw) out["raw"] = raw;
@@ -479,7 +486,7 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
     assertSafeSvgTree(loadXmlDoc(out));
     await atomicWriteFile(safePath, out);
     setCurrentSvg(safePath, out);
-    return okText({ ok: true, path: safePath, applied: input.ops.length });
+    return okText({ ok: true, path: safePath, applied: input.ops.length, ...previewField() });
   } catch (e) {
     return errText(`pica_patch failed: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -725,7 +732,7 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
       css = removeKeyframesBlock(css, input.name);
       css = removeRulesReferencing(css, input.name);
       await persist(css);
-      return okText({ ok: true, path: safePath, removed: input.name });
+      return okText({ ok: true, path: safePath, removed: input.name, ...previewField() });
     }
 
     const existing = parseAnimationsList(css).find((a) => a.name === input.name);
@@ -781,7 +788,7 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
 
     await persist(css);
 
-    return okText({ ok: true, path: safePath, name: input.name, targets: (input.animations ?? []).map((t) => t.id) });
+    return okText({ ok: true, path: safePath, name: input.name, targets: (input.animations ?? []).map((t) => t.id), ...previewField() });
   } catch (e) {
     return errText(`pica_animate failed: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -852,6 +859,7 @@ export async function handleConfigure(input: z.input<typeof ConfigureSchema>): P
       fps: parsed.meta.fps,
       durationMs: parsed.meta.durationMs,
       baseDurationMs: parsed.meta.baseDurationMs,
+      ...previewField(),
     });
   } catch (e) {
     return errText(`pica_configure failed: ${e instanceof Error ? e.message : String(e)}`);

@@ -28,7 +28,7 @@ import {
   handlePatch,
   handleRead,
 } from "../src/tools.js";
-import { isAllowedOrigin, setCurrentSvg, startPreviewServer } from "../src/preview.js";
+import { getPreviewUrl, isAllowedOrigin, setCurrentSvg, startPreviewServer } from "../src/preview.js";
 
 function ffmpegAvailable(): boolean {
   const w = (Bun as unknown as { which?: (b: string) => string | null }).which;
@@ -747,6 +747,63 @@ describe("hardening", () => {
       } catch {
         // ignore
       }
+      if (oldPort === undefined) delete process.env["PICA_PORT"];
+      else process.env["PICA_PORT"] = oldPort;
+    }
+  }, 60000);
+
+  test("tool responses include live previewUrl when preview is active", async () => {
+    const oldPort = process.env["PICA_PORT"];
+    process.env["PICA_PORT"] = "0";
+    const srv = startPreviewServer();
+    try {
+      if (!srv) {
+        console.error("skip previewUrl test: preview failed to start");
+        return;
+      }
+      expect(getPreviewUrl()).toBe(`http://127.0.0.1:${srv.port}/`);
+      const dir = await mkdtemp(join(tmpdir(), "pica-previewurl-"));
+      try {
+        const path = join(dir, "u.pica.svg");
+        const created = await handleCreate({ path, width: 200, height: 150 });
+        expect(created.isError).toBeFalsy();
+        expect((JSON.parse(textOf(created as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+        const read = await handleRead({ path, bboxMode: "fast" });
+        expect((JSON.parse(textOf(read as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+        const patched = await handlePatch({
+          path,
+          ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 10, height: 10 } }],
+        });
+        expect((JSON.parse(textOf(patched as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+        const animated = await handleAnimate({
+          path,
+          name: "spin",
+          keyframes: "0%{opacity:0}100%{opacity:1}",
+          animations: [{ id: "r1" }],
+        });
+        expect((JSON.parse(textOf(animated as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+        const configured = await handleConfigure({ path, width: 220 });
+        expect((JSON.parse(textOf(configured as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    } finally {
+      try {
+        (srv as { stop?: () => void })?.stop?.();
+      } catch {
+        // ignore
+      }
+      expect(getPreviewUrl()).toBeNull();
       if (oldPort === undefined) delete process.env["PICA_PORT"];
       else process.env["PICA_PORT"] = oldPort;
     }
