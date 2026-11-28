@@ -64,7 +64,13 @@ bunx pica-mcp
 
 ### Add to OpenCode
 
-Add `pica` to `~/.config/opencode/opencode.json`. With a local clone:
+OpenCode V2 CLI (global):
+
+```bash
+opencode mcp add pica --global -- bunx pica-mcp
+```
+
+Or add `pica` to `~/.config/opencode/opencode.json`. With a local clone:
 
 ```json
 {
@@ -124,18 +130,20 @@ Open `http://127.0.0.1:4173` in your browser to watch live updates, then ask you
 
 ## MCP Tools
 
+`pica_create`, `pica_read`, `pica_patch`, `pica_animate`, and `pica_configure` responses include `previewUrl` (for example `http://127.0.0.1:4173/`) whenever the local preview server is running, including ephemeral fallback ports. Open the URL in a browser for live reload.
+
 ### `pica_create`
-Initializes a `.pica.svg` canvas and broadcasts it to live preview clients.
+Initializes a `.pica.svg` canvas and broadcasts it to live preview clients. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Output `.pica.svg` file path.
 - `width` (int, default `800`, max `8192`): Canvas width in pixels.
 - `height` (int, default `600`, max `8192`): Canvas height in pixels.
-- `background` (string, default `"#ffffff"`): Canvas background CSS color.
+- `background` (string, default `"#ffffff"`): Canvas background CSS color. Empty values are rejected.
 - `fps` (number, default `30`, max `120`): Default frames per second for animated exports.
 - `durationMs` (int, default `2000`, max `600000`): Timeline duration in milliseconds.
 
 ### `pica_read`
-Parses a `.pica.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`.
+Parses a `.pica.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Input `.pica.svg` file path.
 - `bboxMode` (`"fast" | "exact"`, default `"fast"`): `"fast"` computes geometry bboxes locally (shapes, full SVG path commands, group unions, `text-anchor` alignment); `"exact"` queries Chromium `getBBox()`.
@@ -143,7 +151,7 @@ Parses a `.pica.svg` file and returns canvas dimensions, metadata, animations, a
 - `includeRaw` (boolean, default `false`): Include raw SVG XML in the response.
 
 ### `pica_patch`
-Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` event handlers, `javascript:` URLs, invalid XML, and cyclic group reorders.
+Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` event handlers, `javascript:` URLs, invalid XML, and cyclic group reorders. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Target `.pica.svg` file path.
 - `ops` (array, min 1, required): Operations applied in order:
@@ -154,7 +162,7 @@ Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` 
   - `setDefs`: `{ op: "setDefs", defsSvg }`
 
 ### `pica_animate`
-Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style id="pica-anim">`. Automatically emits `transform-box: fill-box` and `transform-origin` so rotations and scales anchor to the element instead of `(0, 0)`, and recalculates metadata `durationMs` from all remaining animations plus `baseDurationMs`. Multiple animations stack as comma-separated `animation:` entries per `#id`; re-applying the same `@keyframes` name updates only that entry, and removing a name strips only its entry.
+Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style id="pica-anim">`. Automatically emits `transform-box: fill-box` and `transform-origin` so rotations and scales anchor to the element instead of `(0, 0)`, and recalculates metadata `durationMs` from finite animations plus `baseDurationMs`. Animations with `iterations: "infinite"` do not stretch `durationMs`. Multiple animations stack as comma-separated `animation:` entries per `#id`; re-applying the same `@keyframes` name updates only that entry, and removing a name strips only its entry. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Target `.pica.svg` file path.
 - `name` (string, required): Keyframes identifier (e.g. `fadeUp`, `spin`).
@@ -163,7 +171,7 @@ Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style 
 - `remove` (boolean, default `false`): Delete the `@keyframes` block and surgically remove only matching entries from comma-separated `animation:` declarations.
 
 ### `pica_configure`
-Updates canvas-level properties on an existing `.pica.svg` file and notifies live preview clients.
+Updates canvas-level properties on an existing `.pica.svg` file and notifies live preview clients. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Target `.pica.svg` file path.
 - `width` (int, optional): Canvas width in pixels.

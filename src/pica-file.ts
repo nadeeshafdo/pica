@@ -304,18 +304,22 @@ export function cleanUrlValue(value: string): string {
   return value.replace(/[\x00-\x20\x7F]+/g, "").toLowerCase();
 }
 
-const SAFE_DATA_PREFIXES = [
-  "data:image/png",
-  "data:image/jpeg",
-  "data:image/webp",
-  "data:image/gif",
-  "data:font/",
-  "data:application/font-woff",
-  "data:application/font-woff2",
-];
-
 export function isSafeDataUrl(cleanedLower: string): boolean {
-  return SAFE_DATA_PREFIXES.some((p) => cleanedLower.startsWith(p));
+  const exact = [
+    "data:image/png",
+    "data:image/jpeg",
+    "data:image/webp",
+    "data:image/gif",
+    "data:application/font-woff",
+    "data:application/font-woff2",
+  ];
+  for (const p of exact) {
+    if (cleanedLower.startsWith(p)) {
+      const next = cleanedLower[p.length];
+      if (next === ";" || next === ",") return true;
+    }
+  }
+  return /^data:font\/[a-z0-9.+-]+[;,]/.test(cleanedLower);
 }
 
 export function normalizeCssForCheck(css: string): string {
@@ -378,16 +382,40 @@ export function assertBalancedBraces(body: string): void {
   if (depth !== 0) throw new Error("Rejected: unbalanced braces in keyframes.");
 }
 
-export function assertSafeAttrValue(_attrName: string, value: string): void {
+export function assertSafeAttrValue(attrName: string, value: string): void {
   const cleaned = cleanUrlValue(value);
   if (cleaned.includes("javascript:") || cleaned.includes("vbscript:")) {
-    throw new Error(`Rejected: dangerous URL in attribute '${_attrName}'.`);
+    throw new Error(`Rejected: dangerous URL in attribute '${attrName}'.`);
   }
   const dataUrls = cleaned.match(/data:[^)\s"'<>]*/g);
   if (dataUrls) {
     for (const m of dataUrls) {
       if (!isSafeDataUrl(m)) {
-        throw new Error(`Rejected: unsupported data: URL in attribute '${_attrName}'.`);
+        throw new Error(`Rejected: unsupported data: URL in attribute '${attrName}'.`);
+      }
+    }
+  }
+  const lowerName = attrName.toLowerCase();
+  if (lowerName === "xmlns" || lowerName.startsWith("xmlns:")) return;
+  if (cleaned.includes("http:") || cleaned.includes("https:")) {
+    throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
+  }
+  if (/(^|[\s"'\(,])\/\//.test(cleaned)) {
+    throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
+  }
+  const urlRefs = cleaned.match(/url\(\s*([^)]*)\)/g);
+  if (urlRefs) {
+    for (const ref of urlRefs) {
+      const inner = ref.replace(/^url\(\s*/, "").replace(/\s*\)$/, "").trim().replace(/^['"]|['"]$/g, "");
+      if (inner.length === 0) continue;
+      if (inner.startsWith("#")) continue;
+      if (inner.startsWith("data:")) continue;
+      const scheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.exec(inner);
+      if (scheme) {
+        throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
+      }
+      if (inner.startsWith("//")) {
+        throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
       }
     }
   }

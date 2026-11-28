@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   captureFrames,
   closeBrowser,
+  ensureBrowser,
   findChromeBinary,
   getRenderedBboxesAtTime,
   isAllowedRequestUrl,
@@ -28,7 +29,7 @@ import {
   handlePatch,
   handleRead,
 } from "../src/tools.js";
-import { isAllowedOrigin, setCurrentSvg, startPreviewServer } from "../src/preview.js";
+import { getPreviewUrl, isAllowedOrigin, setCurrentSvg, startPreviewServer } from "../src/preview.js";
 
 function ffmpegAvailable(): boolean {
   const w = (Bun as unknown as { which?: (b: string) => string | null }).which;
@@ -442,7 +443,7 @@ describe("chromium", () => {
       console.error("skip chromium tests: chromium missing");
       return;
     }
-    const dir = await mkdtemp(join(tmpdir(), "pica-chrome-"));
+    const dir = await mkdtemp(join(tmpdir(), "pica-browsertest-"));
     try {
       const path = join(dir, "chrome.pica.svg");
       expect((await handleCreate({ path, width: 200, height: 150, fps: 5, durationMs: 500 })).isError).toBeFalsy();
@@ -581,6 +582,30 @@ describe("chromium", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 180000);
+
+  test("closeBrowser removes its pica-chrome temp directory", async () => {
+    if (!findChromeBinary()) {
+      console.error("skip temp cleanup test: chromium missing");
+      return;
+    }
+    const { readdir } = await import("node:fs/promises");
+    await closeBrowser();
+    const before = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+    await ensureBrowser();
+    const during = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+    const created = during.filter((n) => !before.includes(n));
+    expect(created.length).toBeGreaterThan(0);
+    await closeBrowser();
+    let after: string[] = [];
+    for (let i = 0; i < 25; i++) {
+      after = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+      if (created.every((n) => !after.includes(n))) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    for (const n of created) {
+      expect(after).not.toContain(n);
+    }
+  }, 120000);
 });
 
 describe("hardening", () => {
@@ -720,6 +745,94 @@ describe("hardening", () => {
       else process.env["PICA_PORT"] = oldPort;
     }
   }, 60000);
+
+  test("closing one server instance keeps preview running", async () => {
+    const oldPort = process.env["PICA_PORT"];
+    process.env["PICA_PORT"] = "0";
+    const srv = startPreviewServer();
+    try {
+      if (!srv) {
+        console.error("skip preview lifetime test: preview failed to start");
+        return;
+      }
+      const { createServer } = await import("../src/server.js");
+      const first = createServer();
+      const second = createServer();
+      await first.close();
+      const res = await fetch(`http://127.0.0.1:${srv.port}/`);
+      expect(res.status).toBe(200);
+      await res.text().catch(() => undefined);
+      await second.close();
+      const res2 = await fetch(`http://127.0.0.1:${srv.port}/svg`);
+      expect([200, 404]).toContain(res2.status);
+      await res2.text().catch(() => undefined);
+    } finally {
+      try {
+        (srv as { stop?: () => void })?.stop?.();
+      } catch {
+        // ignore
+      }
+      if (oldPort === undefined) delete process.env["PICA_PORT"];
+      else process.env["PICA_PORT"] = oldPort;
+    }
+  }, 60000);
+
+  test("tool responses include live previewUrl when preview is active", async () => {
+    const oldPort = process.env["PICA_PORT"];
+    process.env["PICA_PORT"] = "0";
+    const srv = startPreviewServer();
+    try {
+      if (!srv) {
+        console.error("skip previewUrl test: preview failed to start");
+        return;
+      }
+      expect(getPreviewUrl()).toBe(`http://127.0.0.1:${srv.port}/`);
+      const dir = await mkdtemp(join(tmpdir(), "pica-previewurl-"));
+      try {
+        const path = join(dir, "u.pica.svg");
+        const created = await handleCreate({ path, width: 200, height: 150 });
+        expect(created.isError).toBeFalsy();
+        expect((JSON.parse(textOf(created as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+        const read = await handleRead({ path, bboxMode: "fast" });
+        expect((JSON.parse(textOf(read as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+        const patched = await handlePatch({
+          path,
+          ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 10, height: 10 } }],
+        });
+        expect((JSON.parse(textOf(patched as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+        const animated = await handleAnimate({
+          path,
+          name: "spin",
+          keyframes: "0%{opacity:0}100%{opacity:1}",
+          animations: [{ id: "r1" }],
+        });
+        expect((JSON.parse(textOf(animated as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+        const configured = await handleConfigure({ path, width: 220 });
+        expect((JSON.parse(textOf(configured as never)) as { previewUrl?: string }).previewUrl).toBe(
+          `http://127.0.0.1:${srv.port}/`,
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    } finally {
+      try {
+        (srv as { stop?: () => void })?.stop?.();
+      } catch {
+        // ignore
+      }
+      expect(getPreviewUrl()).toBeNull();
+      if (oldPort === undefined) delete process.env["PICA_PORT"];
+      else process.env["PICA_PORT"] = oldPort;
+    }
+  }, 60000);
 });
 
 describe("animation stacking and duration", () => {
@@ -782,6 +895,58 @@ describe("animation stacking and duration", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 60000);
+
+  test("infinite animations keep base duration while finite extends it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pica-infinite-"));
+    try {
+      const path = join(dir, "i.pica.svg");
+      expect((await handleCreate({ path, width: 200, height: 200, durationMs: 4000 })).isError).toBeFalsy();
+      expect(
+        (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5 } }] })).isError,
+      ).toBeFalsy();
+      expect(
+        (
+          await handleAnimate({
+            path,
+            name: "spin",
+            keyframes: "0%{transform:rotate(0)}100%{transform:rotate(360deg)}",
+            animations: [{ id: "r1", durationMs: 6000, iterations: "infinite" }],
+          })
+        ).isError,
+      ).toBeFalsy();
+      let read = await handleRead({ path, bboxMode: "fast" });
+      let j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number; baseDurationMs?: number } };
+      expect(j.meta.durationMs).toBe(4000);
+      expect(
+        (
+          await handleAnimate({
+            path,
+            name: "fade",
+            keyframes: "0%{opacity:0}100%{opacity:1}",
+            animations: [{ id: "r1", durationMs: 5000 }],
+          })
+        ).isError,
+      ).toBeFalsy();
+      read = await handleRead({ path, bboxMode: "fast" });
+      j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
+      expect(j.meta.durationMs).toBe(5000);
+      expect(
+        (
+          await handleAnimate({
+            path,
+            name: "infinitePulse",
+            keyframes: "0%{opacity:0}100%{opacity:1}",
+            animations: [{ id: "r1", durationMs: 6000 }],
+          })
+        ).isError,
+      ).toBeFalsy();
+      read = await handleRead({ path, bboxMode: "fast" });
+      j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
+      expect(j.meta.durationMs).toBe(6000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 });
 
 describe("chromium hardening and timed export", () => {
@@ -810,7 +975,12 @@ describe("chromium hardening and timed export", () => {
         `<rect width="200" height="150" fill="#ffffff"/>` +
         `<image href="${evilUrl}" x="0" y="0" width="50" height="50"/>` +
         `</svg>`;
-      await screenshotAtTime(svg, 200, 150, 0, 1);
+      await screenshotAtTime(svg, 200, 150, 0, 1).then(
+        () => undefined,
+        (e) => {
+          expect(String(e instanceof Error ? e.message : e)).toMatch(/Rejected|external/i);
+        },
+      );
       await new Promise((r) => setTimeout(r, 200));
       expect(hits).toBe(0);
     } finally {
@@ -1266,6 +1436,32 @@ describe("canvas configuration", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 60000);
+
+  test("background rejects empty and unsupported values", async () => {
+    const { CreateSchema, ConfigureSchema } = await import("../src/tools.js");
+    expect(CreateSchema.safeParse({ path: "x.pica.svg", background: "" }).success).toBe(false);
+    expect(CreateSchema.safeParse({ path: "x.pica.svg", background: "   " }).success).toBe(false);
+    expect(ConfigureSchema.safeParse({ path: "x.pica.svg", background: "" }).success).toBe(false);
+    expect(ConfigureSchema.safeParse({ path: "x.pica.svg", background: "   " }).success).toBe(false);
+    const dir = await mkdtemp(join(tmpdir(), "pica-bgcheck-"));
+    try {
+      const emptyCreate = await handleCreate({ path: join(dir, "e.pica.svg"), background: "" });
+      expect(emptyCreate.isError).toBe(true);
+      const blankCreate = await handleCreate({ path: join(dir, "w.pica.svg"), background: "   " });
+      expect(blankCreate.isError).toBe(true);
+      const unsafeCreate = await handleCreate({
+        path: join(dir, "u.pica.svg"),
+        background: "url(data:image/svg+xml;base64,PHN2Zz4=)",
+      });
+      expect(unsafeCreate.isError).toBe(true);
+      const okPath = join(dir, "ok.pica.svg");
+      expect((await handleCreate({ path: okPath, background: "#ffffff" })).isError).toBeFalsy();
+      expect((await handleConfigure({ path: okPath, background: "" })).isError).toBe(true);
+      expect((await handleConfigure({ path: okPath, background: "   " })).isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 });
 
 describe("geometry and render polish", () => {
@@ -1458,4 +1654,134 @@ describe("comment and data url edge cases", () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 60000);
+});
+
+describe("input handling and bounds", () => {
+  test("hand-edited markup is rejected on read, inspect, and export", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pica-markup-"));
+    try {
+      const base = join(dir, "base.pica.svg");
+      expect((await handleCreate({ path: base, width: 200, height: 150 })).isError).toBeFalsy();
+      const raw = await Bun.file(base).text();
+      const withForeign = raw.replace("</g>", `<foreignObject width="10" height="10"><div>hi</div></foreignObject></g>`);
+      const foreignPath = join(dir, "foreign.pica.svg");
+      await Bun.write(foreignPath, withForeign);
+      const withHandler = raw.replace('id="pica-root"', 'id="pica-root" onload="doThing()"');
+      const handlerPath = join(dir, "handler.pica.svg");
+      await Bun.write(handlerPath, withHandler);
+      for (const p of [foreignPath, handlerPath]) {
+        if (findChromeBinary()) {
+          const exact = await handleRead({ path: p, bboxMode: "exact" });
+          expect(exact.isError).toBe(true);
+        } else {
+          console.error("skip exact markup check: chromium missing");
+        }
+        const insp = await handleInspect({ path: p, timeMs: 100 });
+        expect(insp.isError).toBe(true);
+        const exp = await handleExport({ path: p, format: "png", outPath: join(dir, "out.png") });
+        expect(exp.isError).toBe(true);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 120000);
+
+  test("attribute references allow local values and reject external ones", async () => {
+    const { assertSafeAttrValue, isSafeDataUrl } = await import("../src/pica-file.js");
+    expect(() => assertSafeAttrValue("xmlns", "http://www.w3.org/2000/svg")).not.toThrow();
+    expect(() => assertSafeAttrValue("xmlns:xlink", "http://www.w3.org/1999/xlink")).not.toThrow();
+    expect(() => assertSafeAttrValue("fill", "url(#g1)")).not.toThrow();
+    expect(() => assertSafeAttrValue("fill", "#ff0000")).not.toThrow();
+    expect(isSafeDataUrl("data:image/png;base64,abcd")).toBe(true);
+    expect(() => assertSafeAttrValue("fill", "url(data:image/png;base64,abcd)")).not.toThrow();
+    expect(isSafeDataUrl("data:image/pngevil,abcd")).toBe(false);
+    expect(() => assertSafeAttrValue("href", "https://example.com/x.svg")).toThrow();
+    expect(() => assertSafeAttrValue("fill", "url(https://example.com/x.png)")).toThrow();
+    expect(() => assertSafeAttrValue("fill", "url(data:image/pngevil,abcd)")).toThrow();
+    const dir = await mkdtemp(join(tmpdir(), "pica-attr-"));
+    try {
+      const path = join(dir, "a.pica.svg");
+      expect((await handleCreate({ path, width: 120, height: 120 })).isError).toBeFalsy();
+      const ext = await handlePatch({
+        path,
+        ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5, href: "https://example.com/x" } }],
+      });
+      expect(ext.isError).toBe(true);
+      const local = await handlePatch({
+        path,
+        ops: [{ op: "add", id: "r2", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5, fill: "url(#g1)" } }],
+      });
+      expect(local.isError).toBeFalsy();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test("ffmpeg out path handling for protocol-like and drive-like inputs", async () => {
+    const { assertSafeFfmpegOutPath } = await import("../src/export.js");
+    expect(() => assertSafeFfmpegOutPath("pipe:1", "/tmp/x.mp4")).toThrow();
+    expect(() => assertSafeFfmpegOutPath("concat:foo", "/tmp/x.mp4")).toThrow();
+    expect(() => assertSafeFfmpegOutPath("/tmp/x.mp4", "/tmp/x.mp4")).not.toThrow();
+    expect(() => assertSafeFfmpegOutPath("C:\\out\\v.mp4", "/tmp/v.mp4")).not.toThrow();
+    expect(() => assertSafeFfmpegOutPath("-y out.mp4", "/tmp/out.mp4")).toThrow();
+  });
+
+  test("out-of-range canvas values are rejected", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pica-bounds-"));
+    try {
+      const path = join(dir, "b.pica.svg");
+      expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
+      const raw = await Bun.file(path).text();
+      const wide = raw.replace('width="200"', 'width="9000"');
+      const widePath = join(dir, "wide.pica.svg");
+      await Bun.write(widePath, wide);
+      expect((await handleInspect({ path: widePath })).isError).toBe(true);
+      expect(textOf((await handleInspect({ path: widePath })) as never)).toMatch(/out of range/i);
+      const overPath = join(dir, "over.pica.svg");
+      expect((await handleCreate({ path: overPath, width: 200, height: 200 })).isError).toBeFalsy();
+      expect((await handleConfigure({ path: overPath, durationMs: 700000 })).isError).toBeFalsy();
+      expect((await handleExport({ path: overPath, format: "png", outPath: join(dir, "o.png") })).isError).toBe(true);
+      if (findChromeBinary()) {
+        const { captureFrames } = await import("../src/chromium.js");
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="red"/></svg>`;
+        let threw = false;
+        try {
+          await captureFrames(svg, 64, 64, 600000, 120, 1, () => {});
+        } catch (e) {
+          threw = true;
+          expect(String(e instanceof Error ? e.message : e)).toMatch(/18000/);
+        }
+        expect(threw).toBe(true);
+      } else {
+        console.error("skip frame count check: chromium missing");
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 120000);
+
+  test("reserved overlay id is not available for patch operations", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pica-overlayid-"));
+    try {
+      const path = join(dir, "o.pica.svg");
+      expect((await handleCreate({ path, width: 120, height: 120 })).isError).toBeFalsy();
+      expect(
+        (await handlePatch({ path, ops: [{ op: "add", id: "pica-debug-overlay", tag: "rect", attrs: { x: 0, y: 0, width: 2, height: 2 } }] })).isError,
+      ).toBe(true);
+      expect(
+        (await handlePatch({ path, ops: [{ op: "update", id: "pica-debug-overlay", attrs: { fill: "red" } }] })).isError,
+      ).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "remove", id: "pica-debug-overlay" }] })).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "reorder", id: "pica-debug-overlay", newIndex: 0 }] })).isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test("viewer srcdoc includes policy meta", async () => {
+    const html = await Bun.file(new URL("../src/viewer.html", import.meta.url)).text();
+    expect(html).toContain("frame.srcdoc");
+    expect(html).toContain("Content-Security-Policy");
+    expect(html).toContain("img-src data:");
+  });
 });

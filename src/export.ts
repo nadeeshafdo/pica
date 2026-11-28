@@ -43,6 +43,9 @@ export function assertSafeFfmpegOutPath(rawOutPath: string, resolvedOutPath: str
   if (trimmed.startsWith("-")) {
     throw new Error("Rejected: outPath must not look like an ffmpeg flag.");
   }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]+:/.test(trimmed)) {
+    throw new Error("Rejected: outPath must not contain a URL protocol.");
+  }
   if (trimmed.includes("://") || resolvedOutPath.includes("://")) {
     throw new Error("Rejected: outPath must not contain a URL protocol.");
   }

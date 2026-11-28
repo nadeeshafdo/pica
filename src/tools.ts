@@ -43,7 +43,7 @@ import {
   exportStaticRasterAtTime,
   exportSvgClean,
 } from "./export.js";
-import { setCurrentSvg } from "./preview.js";
+import { getPreviewUrl, setCurrentSvg } from "./preview.js";
 
 // ---------- Zod schemas ----------
 
@@ -51,7 +51,7 @@ export const CreateSchema = z.object({
   path: z.string().min(1).describe("Output .pica.svg file path"),
   width: z.number().int().positive().max(8192).default(800).describe("Canvas width in px"),
   height: z.number().int().positive().max(8192).default(600).describe("Canvas height in px"),
-  background: z.string().default("#ffffff").describe("Canvas background color (CSS color)"),
+  background: z.string().trim().min(1).default("#ffffff").describe("Canvas background color (CSS color)"),
   fps: z.number().positive().max(120).default(30).describe("Frames per second for animation export"),
   durationMs: z.number().int().positive().max(600000).default(2000).describe("Timeline duration in ms"),
 });
@@ -132,7 +132,7 @@ export const ConfigureSchema = z.object({
   path: z.string().min(1).describe("Target .pica.svg file path"),
   width: z.number().int().positive().max(8192).optional().describe("Canvas width in px"),
   height: z.number().int().positive().max(8192).optional().describe("Canvas height in px"),
-  background: z.string().optional().describe("Canvas background CSS color"),
+  background: z.string().trim().min(1).optional().describe("Canvas background CSS color"),
   fps: z.number().positive().max(120).optional().describe("Frames per second for animated exports"),
   durationMs: z.number().int().positive().max(600000).optional().describe("Timeline duration in ms"),
 });
@@ -180,6 +180,26 @@ function errText(message: string): ToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
 
+function previewField(): { previewUrl?: string } {
+  const url = getPreviewUrl();
+  return url ? { previewUrl: url } : {};
+}
+
+function assertCanvasBounds(width: number, height: number, fps: number, durationMs: number): void {
+  if (!Number.isFinite(width) || width < 1 || width > 8192) {
+    throw new Error(`Canvas width ${width} out of range [1, 8192].`);
+  }
+  if (!Number.isFinite(height) || height < 1 || height > 8192) {
+    throw new Error(`Canvas height ${height} out of range [1, 8192].`);
+  }
+  if (!Number.isFinite(fps) || fps <= 0 || fps > 120) {
+    throw new Error(`Canvas fps ${fps} out of range (0, 120].`);
+  }
+  if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > 600000) {
+    throw new Error(`Canvas durationMs ${durationMs} out of range [1, 600000].`);
+  }
+}
+
 // ---------- Handlers ----------
 
 export async function handleCreate(input: z.input<typeof CreateSchema>): Promise<ToolResult> {
@@ -187,7 +207,9 @@ export async function handleCreate(input: z.input<typeof CreateSchema>): Promise
     const safePath = resolveSafePath(input.path);
     const width = input.width ?? 800;
     const height = input.height ?? 600;
-    const background = input.background ?? "#ffffff";
+    const background = (input.background ?? "#ffffff").trim();
+    if (background.length === 0) throw new Error("pica_create failed: background must not be empty.");
+    assertSafeAttrValue("fill", background);
     const fps = input.fps ?? 30;
     const durationMs = input.durationMs ?? 2000;
     const svg = buildPicaSvg({
@@ -208,6 +230,7 @@ export async function handleCreate(input: z.input<typeof CreateSchema>): Promise
       background,
       fps,
       durationMs,
+      ...previewField(),
     });
   } catch (e) {
     return errText(`pica_create failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -257,6 +280,7 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
       nodes,
       count: nodes.length,
       bboxMode,
+      ...previewField(),
     };
     if (tree) out["tree"] = parsed.nodesTree;
     if (includeRaw) out["raw"] = raw;
@@ -266,8 +290,8 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
   }
 }
 
-const PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-bg", "pica-root"]);
-const UPDATE_PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-root"]);
+const PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-bg", "pica-root", "pica-debug-overlay"]);
+const UPDATE_PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-root", "pica-debug-overlay"]);
 const SAFE_BG_ATTRS = new Set(["fill", "opacity", "fill-opacity"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -339,6 +363,9 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
         }
         if (isForbiddenTag(op.id)) {
           throw new Error(`pica_patch add failed: id '#${op.id}' is forbidden.`);
+        }
+        if (PROTECTED_IDS.has(op.id)) {
+          throw new Error(`pica_patch add failed: '#${op.id}' is protected and cannot be added.`);
         }
         const attrs = sanitizeAttrs(op.attrs);
         if (op.textContent) assertNoScript(op.textContent);
@@ -479,7 +506,7 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
     assertSafeSvgTree(loadXmlDoc(out));
     await atomicWriteFile(safePath, out);
     setCurrentSvg(safePath, out);
-    return okText({ ok: true, path: safePath, applied: input.ops.length });
+    return okText({ ok: true, path: safePath, applied: input.ops.length, ...previewField() });
   } catch (e) {
     return errText(`pica_patch failed: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -543,6 +570,12 @@ function animationEntryName(entry: string): string {
   return first;
 }
 
+function timingPortion(entry: string): string {
+  const trimmed = entry.trim();
+  const idx = trimmed.search(/\s/);
+  return idx < 0 ? "" : trimmed.slice(idx + 1);
+}
+
 function parseEntryTiming(entry: string): { durationMs: number; delayMs: number; iterations: number } {
   const timeRe = /(\d+(?:\.\d+)?)(ms|s)\b/gi;
   const times: number[] = [];
@@ -556,8 +589,8 @@ function parseEntryTiming(entry: string): { durationMs: number; delayMs: number;
   const durationMs = times[0] ?? 1000;
   const delayMs = times[1] ?? 0;
   let iterations = 1;
-  if (/infinite/i.test(entry)) {
-    iterations = 1;
+  if (/\binfinite\b/i.test(timingPortion(entry))) {
+    iterations = Number.POSITIVE_INFINITY;
   } else {
     const withoutTimes = entry.replace(/(\d+(?:\.\d+)?)(ms|s)\b/gi, " ");
     const withoutFuncs = withoutTimes.replace(/\([^)]*\)/g, " ");
@@ -587,7 +620,9 @@ function recalcDurationMs(css: string, baseDurationMs: number): number {
     if (!decl) continue;
     for (const entry of splitAnimationList(decl)) {
       if (!entry.trim()) continue;
+      if (/\binfinite\b/i.test(timingPortion(entry))) continue;
       const { durationMs, delayMs, iterations } = parseEntryTiming(entry);
+      if (!Number.isFinite(iterations)) continue;
       const end = delayMs + durationMs * iterations;
       if (end > maxEnd) maxEnd = end;
     }
@@ -725,7 +760,7 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
       css = removeKeyframesBlock(css, input.name);
       css = removeRulesReferencing(css, input.name);
       await persist(css);
-      return okText({ ok: true, path: safePath, removed: input.name });
+      return okText({ ok: true, path: safePath, removed: input.name, ...previewField() });
     }
 
     const existing = parseAnimationsList(css).find((a) => a.name === input.name);
@@ -781,7 +816,7 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
 
     await persist(css);
 
-    return okText({ ok: true, path: safePath, name: input.name, targets: (input.animations ?? []).map((t) => t.id) });
+    return okText({ ok: true, path: safePath, name: input.name, targets: (input.animations ?? []).map((t) => t.id), ...previewField() });
   } catch (e) {
     return errText(`pica_animate failed: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -818,15 +853,17 @@ export async function handleConfigure(input: z.input<typeof ConfigureSchema>): P
       svg.setAttribute("viewBox", `0 0 ${nextW} ${nextH}`);
     }
     if (input.background !== undefined) {
-      assertSafeAttrValue("fill", input.background);
+      const trimmedBg = input.background.trim();
+      if (trimmedBg.length === 0) throw new Error("pica_configure failed: background must not be empty.");
+      assertSafeAttrValue("fill", trimmedBg);
       const bg = getElById(doc, "pica-bg");
       if (!bg) throw new Error("pica_configure failed: #pica-bg not found.");
-      bg.setAttribute("fill", input.background);
+      bg.setAttribute("fill", trimmedBg);
     }
     const metaEl = getElById(doc, "pica-meta");
     if (!metaEl) throw new Error("pica_configure failed: #pica-meta not found.");
     const nextFps = input.fps ?? meta.fps;
-    const nextBg = input.background ?? meta.background;
+    const nextBg = input.background !== undefined ? input.background.trim() : meta.background;
     const nextBase = input.durationMs ?? meta.baseDurationMs ?? meta.durationMs;
     const recalc = recalcDurationMs(css, nextBase);
     metaEl.textContent = JSON.stringify({
@@ -852,6 +889,7 @@ export async function handleConfigure(input: z.input<typeof ConfigureSchema>): P
       fps: parsed.meta.fps,
       durationMs: parsed.meta.durationMs,
       baseDurationMs: parsed.meta.baseDurationMs,
+      ...previewField(),
     });
   } catch (e) {
     return errText(`pica_configure failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -903,7 +941,9 @@ export async function handleInspect(input: z.input<typeof InspectSchema>): Promi
   }
   try {
     const parsed = parsePica(stripDebugOverlay(raw));
+    assertCanvasBounds(parsed.width, parsed.height, parsed.meta.fps, parsed.meta.durationMs);
     const clean = stripDebugOverlay(raw);
+    assertSafeSvgTree(loadXmlDoc(clean));
     const animated = parsed.animations.length > 0;
     // Cap preview width so 4K canvases never flood agent context.
     const effScale = Math.max(
@@ -989,7 +1029,9 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
   }
   try {
     const parsed = parsePica(raw);
+    assertCanvasBounds(parsed.width, parsed.height, parsed.meta.fps, parsed.meta.durationMs);
     const clean = stripDebugOverlay(raw);
+    assertSafeSvgTree(loadXmlDoc(clean));
     const w = Math.round(parsed.width * scale);
     const h = Math.round(parsed.height * scale);
 

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import { rmSync } from "node:fs";
-import type { Bbox } from "./pica-file.js";
+import { assertSafeSvgTree, isSafeDataUrl, loadXmlDoc, type Bbox } from "./pica-file.js";
 
 const CHROME_CANDIDATES = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"];
 
@@ -175,6 +175,8 @@ let pageSessionId: string | null = null;
 let pageTargetId: string | null = null;
 let browserUserDir: string | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let lastTouchMs = 0;
+const IDLE_MS = 30000;
 let starting: Promise<void> | null = null;
 let sigHooked = false;
 
@@ -231,12 +233,83 @@ function hookSignals(): void {
 
 function touchIdle(): void {
   hookSignals();
+  lastTouchMs = Date.now();
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
-    void closeBrowser().catch((e) => console.error(`[pica] browser idle cleanup failed: ${String(e)}`));
-  }, 30000);
+    void withCdpLock(async () => {
+      if (lastTouchMs === 0) return;
+      if (Date.now() - lastTouchMs < IDLE_MS - 250) return;
+      await closeBrowser().catch((e) => console.error(`[pica] browser idle cleanup failed: ${String(e)}`));
+    }).catch((e) => console.error(`[pica] browser idle cleanup failed: ${String(e)}`));
+  }, IDLE_MS);
   if (typeof (idleTimer as unknown as { unref?: () => void }).unref === "function") {
     (idleTimer as unknown as { unref: () => void }).unref();
+  }
+}
+
+type SpawnProc = ReturnType<typeof Bun.spawn>;
+
+async function waitForProcExit(proc: SpawnProc, timeoutMs: number): Promise<boolean> {
+  let done = false;
+  try {
+    await Promise.race([
+      (async () => {
+        try {
+          await proc.exited;
+        } catch {
+          // exit still counts as done
+        }
+        done = true;
+      })(),
+      (async () => {
+        await new Promise((r) => setTimeout(r, timeoutMs));
+      })(),
+    ]);
+  } catch {
+    // ignore
+  }
+  return done;
+}
+
+async function terminateProc(proc: SpawnProc | null): Promise<void> {
+  if (!proc) return;
+  try {
+    proc.kill();
+  } catch {
+    // ignore
+  }
+  const exited = await waitForProcExit(proc, 2000);
+  if (!exited) {
+    try {
+      (proc as unknown as { kill: (sig: string) => void }).kill("SIGKILL");
+    } catch {
+      // ignore
+    }
+    await waitForProcExit(proc, 1000);
+  }
+}
+
+async function removeDirWithRetry(dir: string | null): Promise<void> {
+  if (!dir) return;
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch {
+    // fall through to existence check and retry
+  }
+  let stillExists = false;
+  try {
+    const { stat } = await import("node:fs/promises");
+    await stat(dir);
+    stillExists = true;
+  } catch {
+    stillExists = false;
+  }
+  if (!stillExists) return;
+  await new Promise((r) => setTimeout(r, 100));
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch {
+    // ignore
   }
 }
 
@@ -245,30 +318,35 @@ export async function closeBrowser(): Promise<void> {
     clearTimeout(idleTimer);
     idleTimer = null;
   }
-  try {
-    browserConn?.close();
-  } catch {
-    // ignore
-  }
+  lastTouchMs = 0;
+  const conn = browserConn;
   browserConn = null;
   pageSessionId = null;
   pageTargetId = null;
-  if (browserProc) {
+  if (conn && !conn.closed) {
     try {
-      browserProc.kill();
+      await Promise.race([
+        conn.send("Browser.close", {}).catch(() => undefined),
+        new Promise((r) => setTimeout(r, 500)),
+      ]);
     } catch {
       // ignore
     }
-    browserProc = null;
   }
-  if (browserUserDir) {
-    const dir = browserUserDir;
-    browserUserDir = null;
-    try {
-      await rm(dir, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
+  try {
+    conn?.close();
+  } catch {
+    // ignore
+  }
+  const proc = browserProc;
+  browserProc = null;
+  const dir = browserUserDir;
+  browserUserDir = null;
+  if (proc) {
+    await terminateProc(proc).catch(() => undefined);
+  }
+  if (dir) {
+    await removeDirWithRetry(dir).catch(() => undefined);
   }
 }
 
@@ -317,21 +395,11 @@ async function readBrowserEndpoint(proc: ReturnType<typeof Bun.spawn>): Promise<
   throw new Error("Timed out waiting for Chromium DevTools endpoint. Is chromium installed and runnable? If the sandbox is restricted, set PICA_CHROME_NO_SANDBOX=1.");
 }
 
-const SAFE_DATA_PREFIXES = [
-  "data:image/png",
-  "data:image/jpeg",
-  "data:image/webp",
-  "data:image/gif",
-  "data:font/",
-  "data:application/font-woff",
-  "data:application/font-woff2",
-];
-
 export function isAllowedRequestUrl(url: string): boolean {
   if (url === "about:blank") return true;
   const lower = url.toLowerCase().replace(/[\x00-\x20\x7F]+/g, "");
   if (lower.startsWith("data:")) {
-    return SAFE_DATA_PREFIXES.some((p) => lower.startsWith(p));
+    return isSafeDataUrl(lower);
   }
   return false;
 }
@@ -436,19 +504,20 @@ async function startBrowser(): Promise<void> {
         browserConn = null;
         pageSessionId = null;
         pageTargetId = null;
-        if (browserProc) {
-          try {
-            browserProc.kill();
-          } catch {
-            // ignore
-          }
-          browserProc = null;
+        const attemptProc = browserProc;
+        browserProc = null;
+        if (attemptProc) {
+          await terminateProc(attemptProc).catch(() => undefined);
         }
         if (attempt === 0 && !envNoSandbox) {
           console.error(`[pica] Chromium launch failed, retrying with --no-sandbox: ${String(e)}`);
           continue;
         }
-        await closeBrowser().catch(() => undefined);
+        const failedDir = browserUserDir;
+        browserUserDir = null;
+        if (failedDir) {
+          await removeDirWithRetry(failedDir).catch(() => undefined);
+        }
         throw e;
       }
     }
@@ -473,6 +542,10 @@ function htmlWrapper(svgText: string, w: number, h: number): string {
     `html,body{margin:0;padding:0;background:transparent}svg{display:block;width:${w}px;height:${h}px}` +
     `</style></head><body>${svgText}</body></html>`
   );
+}
+
+function assertSvgForPage(svgText: string): void {
+  assertSafeSvgTree(loadXmlDoc(svgText));
 }
 
 async function applyViewport(w: number, h: number, session: string): Promise<void> {
@@ -522,6 +595,9 @@ async function runtimeEval<T>(expression: string, awaitPromise = false): Promise
 function scaledSize(width: number, height: number, scale: number): { w: number; h: number } {
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
+  if (w > 16384 || h > 16384) {
+    throw new Error("Rejected: render dimensions exceed 16384 px per side.");
+  }
   return { w, h };
 }
 
@@ -535,6 +611,7 @@ export async function getExactBboxes(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, 1);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
   const out = await runtimeEval<Array<{ id: string; bbox: Bbox }>>(
     `(() => {
@@ -566,6 +643,7 @@ export async function getRenderedBboxesAtTime(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, 1);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     await runtimeEval(
       `(async () => {
@@ -611,6 +689,7 @@ export async function screenshotAtTime(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, scale);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     await runtimeEval(
       `(async () => {
@@ -644,6 +723,7 @@ export async function screenshotInspectSinglePass(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, scale);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     const t = Math.max(0, timeMs);
     await runtimeEval(
@@ -769,9 +849,13 @@ export async function captureFrames(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, scale);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     const safeFps = Math.max(1, fps);
     const totalFrames = Math.max(1, Math.round((durationMs / 1000) * safeFps));
+    if (totalFrames > 18000) {
+      throw new Error("Rejected: frame count exceeds 18000.");
+    }
     for (let i = 0; i < totalFrames; i++) {
       const t = (i * 1000) / safeFps;
       await runtimeEval(

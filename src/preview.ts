@@ -4,6 +4,30 @@ let lastSvgPath: string | null = null;
 let lastSvgText: string | null = null;
 const clients = new Set<{ send: (data: string) => void }>();
 
+let activePreviewUrl: string | null = null;
+let activeServer: unknown | null = null;
+
+export function getPreviewUrl(): string | null {
+  return activePreviewUrl;
+}
+
+function trackServer<T extends { port?: number; stop: (...args: never[]) => unknown }>(server: T): T {
+  activeServer = server;
+  activePreviewUrl = `http://127.0.0.1:${server.port as number}/`;
+  const originalStop = (server.stop as (...args: never[]) => unknown).bind(server);
+  server.stop = ((...args: never[]) => {
+    try {
+      return originalStop(...args);
+    } finally {
+      if (activeServer === server) {
+        activeServer = null;
+        activePreviewUrl = null;
+      }
+    }
+  }) as T["stop"];
+  return server;
+}
+
 export function setCurrentSvg(path: string, text: string): void {
   lastSvgPath = path;
   lastSvgText = text;
@@ -121,13 +145,13 @@ export function startPreviewServer(): null | ReturnType<typeof Bun.serve> {
   try {
     const server = serveWith(safePort);
     console.error(`[pica] preview at http://127.0.0.1:${server.port}/`);
-    return server;
+    return trackServer(server);
   } catch (e) {
     console.error(`[pica] preview port ${safePort} busy, trying ephemeral port: ${String(e)}`);
     try {
       const fallback = serveWith(0);
       console.error(`[pica] preview at http://127.0.0.1:${fallback.port}/`);
-      return fallback;
+      return trackServer(fallback);
     } catch (e2) {
       console.error(`[pica] preview server failed to start: ${String(e2)}`);
       return null;
