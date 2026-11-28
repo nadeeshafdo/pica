@@ -358,7 +358,7 @@ async function readBrowserEndpoint(proc: ReturnType<typeof Bun.spawn>): Promise<
   const reader = (stderr as ReadableStream<Uint8Array>).getReader();
   const dec = new TextDecoder();
   let buf = "";
-  const deadline = Date.now() + 15000;
+  const deadline = Date.now() + 30000;
   try {
     while (Date.now() < deadline) {
       const timeoutMs = Math.max(0, deadline - Date.now());
@@ -372,12 +372,36 @@ async function readBrowserEndpoint(proc: ReturnType<typeof Bun.spawn>): Promise<
         if (value) buf += dec.decode(value, { stream: true });
         const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
         if (m?.[1]) {
+          const endpoint = m[1];
           try {
             reader.releaseLock();
           } catch {
             // ignore
           }
-          return m[1];
+          try {
+            const stream = stderr as unknown as ReadableStream<Uint8Array>;
+            void (async () => {
+              try {
+                const bg = stream.getReader();
+                for (;;) {
+                  const res = await bg.read();
+                  if (res.done) {
+                    try {
+                      bg.releaseLock();
+                    } catch {
+                      // ignore
+                    }
+                    break;
+                  }
+                }
+              } catch {
+                // process exited or stream closed
+              }
+            })();
+          } catch {
+            // draining is best effort
+          }
+          return endpoint;
         }
         if (done) break;
       } catch {
@@ -607,11 +631,11 @@ export async function getExactBboxes(
   height: number,
 ): Promise<Array<{ id: string; bbox: Bbox }>> {
   return withCdpLock(async () => {
+    const { w, h } = scaledSize(width, height, 1);
+    assertSvgForPage(svgText);
     await ensureBrowser();
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
-    const { w, h } = scaledSize(width, height, 1);
     await applyViewport(w, h, pageSessionId);
-    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
   const out = await runtimeEval<Array<{ id: string; bbox: Bbox }>>(
     `(() => {
@@ -639,17 +663,31 @@ export async function getRenderedBboxesAtTime(
   timeMs: number,
 ): Promise<Array<{ id: string; bbox: Bbox }>> {
   return withCdpLock(async () => {
+    const { w, h } = scaledSize(width, height, 1);
+    assertSvgForPage(svgText);
     await ensureBrowser();
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
-    const { w, h } = scaledSize(width, height, 1);
     await applyViewport(w, h, pageSessionId);
-    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     await runtimeEval(
       `(async () => {
         document.getAnimations().forEach((a) => { try { a.pause(); a.currentTime = ${Math.max(0, timeMs)}; } catch (e) {} });
+        try {
+          const svg = document.querySelector('svg');
+          if (svg && typeof svg.pauseAnimations === 'function' && typeof svg.setCurrentTime === 'function') {
+            svg.pauseAnimations();
+            svg.setCurrentTime(${Math.max(0, timeMs)} / 1000);
+          }
+        } catch (e) {}
         await new Promise((r) => requestAnimationFrame(() => r(1)));
         document.getAnimations().forEach((a) => { try { a.pause(); a.currentTime = ${Math.max(0, timeMs)}; } catch (e) {} });
+        try {
+          const svg = document.querySelector('svg');
+          if (svg && typeof svg.pauseAnimations === 'function' && typeof svg.setCurrentTime === 'function') {
+            svg.pauseAnimations();
+            svg.setCurrentTime(${Math.max(0, timeMs)} / 1000);
+          }
+        } catch (e) {}
         return 'ok';
       })()`,
       true,
@@ -685,17 +723,31 @@ export async function screenshotAtTime(
   scale: number,
 ): Promise<Buffer> {
   return withCdpLock(async () => {
+    const { w, h } = scaledSize(width, height, scale);
+    assertSvgForPage(svgText);
     await ensureBrowser();
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
-    const { w, h } = scaledSize(width, height, scale);
     await applyViewport(w, h, pageSessionId);
-    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     await runtimeEval(
       `(async () => {
         document.getAnimations().forEach((a) => { try { a.pause(); a.currentTime = ${Math.max(0, timeMs)}; } catch (e) {} });
+        try {
+          const svg = document.querySelector('svg');
+          if (svg && typeof svg.pauseAnimations === 'function' && typeof svg.setCurrentTime === 'function') {
+            svg.pauseAnimations();
+            svg.setCurrentTime(${Math.max(0, timeMs)} / 1000);
+          }
+        } catch (e) {}
         await new Promise((r) => requestAnimationFrame(() => r(1)));
         document.getAnimations().forEach((a) => { try { a.pause(); a.currentTime = ${Math.max(0, timeMs)}; } catch (e) {} });
+        try {
+          const svg = document.querySelector('svg');
+          if (svg && typeof svg.pauseAnimations === 'function' && typeof svg.setCurrentTime === 'function') {
+            svg.pauseAnimations();
+            svg.setCurrentTime(${Math.max(0, timeMs)} / 1000);
+          }
+        } catch (e) {}
         return 'ok';
       })()`,
       true,
@@ -719,18 +771,32 @@ export async function screenshotInspectSinglePass(
   showIds: boolean,
 ): Promise<Buffer> {
   return withCdpLock(async () => {
+    const { w, h } = scaledSize(width, height, scale);
+    assertSvgForPage(svgText);
     await ensureBrowser();
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
-    const { w, h } = scaledSize(width, height, scale);
     await applyViewport(w, h, pageSessionId);
-    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     const t = Math.max(0, timeMs);
     await runtimeEval(
       `(async () => {
         document.getAnimations().forEach((a) => { try { a.pause(); a.currentTime = ${t}; } catch (e) {} });
+        try {
+          const svg = document.querySelector('svg');
+          if (svg && typeof svg.pauseAnimations === 'function' && typeof svg.setCurrentTime === 'function') {
+            svg.pauseAnimations();
+            svg.setCurrentTime(${t} / 1000);
+          }
+        } catch (e) {}
         await new Promise((r) => requestAnimationFrame(() => r(1)));
         document.getAnimations().forEach((a) => { try { a.pause(); a.currentTime = ${t}; } catch (e) {} });
+        try {
+          const svg = document.querySelector('svg');
+          if (svg && typeof svg.pauseAnimations === 'function' && typeof svg.setCurrentTime === 'function') {
+            svg.pauseAnimations();
+            svg.setCurrentTime(${t} / 1000);
+          }
+        } catch (e) {}
         return 'ok';
       })()`,
       true,
@@ -845,23 +911,38 @@ export async function captureFrames(
   onFrame: (png: Buffer) => Promise<void> | void,
 ): Promise<void> {
   return withCdpLock(async () => {
-    await ensureBrowser();
-    if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, scale);
-    await applyViewport(w, h, pageSessionId);
     assertSvgForPage(svgText);
-    await setDocumentHtml(htmlWrapper(svgText, w, h));
     const safeFps = Math.max(1, fps);
     const totalFrames = Math.max(1, Math.round((durationMs / 1000) * safeFps));
     if (totalFrames > 18000) {
       throw new Error("Rejected: frame count exceeds 18000.");
     }
+    await ensureBrowser();
+    if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
+    await applyViewport(w, h, pageSessionId);
+    await setDocumentHtml(htmlWrapper(svgText, w, h));
     for (let i = 0; i < totalFrames; i++) {
       const t = (i * 1000) / safeFps;
       await runtimeEval(
         `(async () => {
           document.getAnimations().forEach((a) => { try { a.pause(); a.currentTime = ${t}; } catch (e) {} });
+          try {
+            const svg = document.querySelector('svg');
+            if (svg && typeof svg.pauseAnimations === 'function' && typeof svg.setCurrentTime === 'function') {
+              svg.pauseAnimations();
+              svg.setCurrentTime(${t} / 1000);
+            }
+          } catch (e) {}
           await new Promise((r) => requestAnimationFrame(() => r(1)));
+          document.getAnimations().forEach((a) => { try { a.pause(); a.currentTime = ${t}; } catch (e) {} });
+          try {
+            const svg = document.querySelector('svg');
+            if (svg && typeof svg.pauseAnimations === 'function' && typeof svg.setCurrentTime === 'function') {
+              svg.pauseAnimations();
+              svg.setCurrentTime(${t} / 1000);
+            }
+          } catch (e) {}
           return 'ok';
         })()`,
         true,
