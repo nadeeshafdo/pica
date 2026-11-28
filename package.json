@@ -1,7 +1,7 @@
 {
   "name": "pica-mcp",
-  "version": "0.1.1",
-  "description": "Ultra-lightweight headless-first 2D vector design and animation MCP server",
+  "version": "0.1.2",
+  "description": "Local headless 2D SVG vector design and animation MCP server for coding agents - draw, animate and export vectors locally with no cloud (distinct from unrelated Pica integration-platform tools)",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -23,8 +23,14 @@
     "mcp-server",
     "svg",
     "vector",
+    "2d",
+    "design",
     "animation",
     "ai-agents",
+    "coding-agents",
+    "opencode",
+    "local",
+    "local-first",
     "headless",
     "bun",
     "resvg",
@@ -32,8 +38,8 @@
   ],
   "type": "module",
   "bin": {
-    "pica": "./dist/index.js",
-    "pica-mcp": "./dist/index.js"
+    "pica": "dist/index.js",
+    "pica-mcp": "dist/index.js"
   },
   "files": [
     "dist",

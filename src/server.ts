@@ -17,7 +17,7 @@ import {
 } from "./tools.js";
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: "pica", version: "0.1.1" });
+  const server = new McpServer({ name: "pica", version: "0.1.2" });
 
   server.registerTool(
     "pica_create",

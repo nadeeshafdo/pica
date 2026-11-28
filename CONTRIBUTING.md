@@ -48,7 +48,7 @@ Live preview: open `http://127.0.0.1:4173` for checkerboard artboard, zoom/pan, 
 src/
   index.ts      CLI entry, stdio transport
   server.ts     MCP server wiring
-  tools.ts      pica_create/read/patch/animate/inspect/export schemas
+  tools.ts      pica_create/read/patch/animate/configure/inspect/export schemas
   pica-file.ts  .pica.svg atomic read/patch/animate
   bbox.ts       fast geometry bbox math
   render.ts     resvg static PNG path
