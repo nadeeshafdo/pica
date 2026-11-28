@@ -12,26 +12,30 @@ try {
   console.error(`[pica] preview failed to start: ${String(e)}`);
 }
 
+let shuttingDown = false;
+
 function shutdown(): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
   try {
     preview?.stop();
   } catch {
     // ignore
   }
+  preview = null;
   void closeBrowser().catch(() => undefined);
 }
 
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+process.stdin.on("end", shutdown);
+process.stdin.on("close", shutdown);
 
 void serveStdio(() => {
-  const server = createServer();
-  // Release keep-alive handles (preview HTTP + browser) when the MCP
-  // connection closes so the process can exit on stdin EOF.
-  const inner = server.server as unknown as { onclose?: () => void };
-  inner.onclose = () => {
-    shutdown();
-  };
-  return server;
+  // Each stdio session gets its own McpServer instance. The MCP discovery
+  // probe may connect and disconnect before the main session, so per-session
+  // close must not stop the shared preview HTTP server. Preview and browser
+  // lifetime is tied to the stdio process via the handlers above.
+  return createServer();
 });
 console.error("pica MCP server running on stdio");

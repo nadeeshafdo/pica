@@ -720,6 +720,37 @@ describe("hardening", () => {
       else process.env["PICA_PORT"] = oldPort;
     }
   }, 60000);
+
+  test("closing one server instance keeps preview running", async () => {
+    const oldPort = process.env["PICA_PORT"];
+    process.env["PICA_PORT"] = "0";
+    const srv = startPreviewServer();
+    try {
+      if (!srv) {
+        console.error("skip preview lifetime test: preview failed to start");
+        return;
+      }
+      const { createServer } = await import("../src/server.js");
+      const first = createServer();
+      const second = createServer();
+      await first.close();
+      const res = await fetch(`http://127.0.0.1:${srv.port}/`);
+      expect(res.status).toBe(200);
+      await res.text().catch(() => undefined);
+      await second.close();
+      const res2 = await fetch(`http://127.0.0.1:${srv.port}/svg`);
+      expect([200, 404]).toContain(res2.status);
+      await res2.text().catch(() => undefined);
+    } finally {
+      try {
+        (srv as { stop?: () => void })?.stop?.();
+      } catch {
+        // ignore
+      }
+      if (oldPort === undefined) delete process.env["PICA_PORT"];
+      else process.env["PICA_PORT"] = oldPort;
+    }
+  }, 60000);
 });
 
 describe("animation stacking and duration", () => {
