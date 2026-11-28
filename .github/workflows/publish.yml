@@ -29,10 +29,14 @@ jobs:
       - run: bun test
       - run: bun run build
       - name: Check tag matches package version
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          TAG="${TAG#v}"
+          TAG="${TAG_NAME#v}"
           PKG="$(jq -r .version package.json)"
           echo "tag=$TAG pkg=$PKG"
-          test "$TAG" = "$PKG"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag $TAG != package.json $PKG"
+            exit 1
+          fi
       - run: npm publish --provenance --access public
