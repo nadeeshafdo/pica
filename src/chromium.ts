@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import { rmSync } from "node:fs";
-import { isSafeDataUrl, type Bbox } from "./pica-file.js";
+import { assertSafeSvgTree, isSafeDataUrl, loadXmlDoc, type Bbox } from "./pica-file.js";
 
 const CHROME_CANDIDATES = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"];
 
@@ -175,6 +175,8 @@ let pageSessionId: string | null = null;
 let pageTargetId: string | null = null;
 let browserUserDir: string | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let lastTouchMs = 0;
+const IDLE_MS = 30000;
 let starting: Promise<void> | null = null;
 let sigHooked = false;
 
@@ -231,10 +233,15 @@ function hookSignals(): void {
 
 function touchIdle(): void {
   hookSignals();
+  lastTouchMs = Date.now();
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
-    void closeBrowser().catch((e) => console.error(`[pica] browser idle cleanup failed: ${String(e)}`));
-  }, 30000);
+    void withCdpLock(async () => {
+      if (lastTouchMs === 0) return;
+      if (Date.now() - lastTouchMs < IDLE_MS - 250) return;
+      await closeBrowser().catch((e) => console.error(`[pica] browser idle cleanup failed: ${String(e)}`));
+    }).catch((e) => console.error(`[pica] browser idle cleanup failed: ${String(e)}`));
+  }, IDLE_MS);
   if (typeof (idleTimer as unknown as { unref?: () => void }).unref === "function") {
     (idleTimer as unknown as { unref: () => void }).unref();
   }
@@ -311,6 +318,7 @@ export async function closeBrowser(): Promise<void> {
     clearTimeout(idleTimer);
     idleTimer = null;
   }
+  lastTouchMs = 0;
   const conn = browserConn;
   browserConn = null;
   pageSessionId = null;
@@ -536,6 +544,10 @@ function htmlWrapper(svgText: string, w: number, h: number): string {
   );
 }
 
+function assertSvgForPage(svgText: string): void {
+  assertSafeSvgTree(loadXmlDoc(svgText));
+}
+
 async function applyViewport(w: number, h: number, session: string): Promise<void> {
   if (!browserConn) throw new Error("Browser not started.");
   await browserConn.send(
@@ -583,6 +595,9 @@ async function runtimeEval<T>(expression: string, awaitPromise = false): Promise
 function scaledSize(width: number, height: number, scale: number): { w: number; h: number } {
   const w = Math.max(1, Math.round(width * scale));
   const h = Math.max(1, Math.round(height * scale));
+  if (w > 16384 || h > 16384) {
+    throw new Error("Rejected: render dimensions exceed 16384 px per side.");
+  }
   return { w, h };
 }
 
@@ -596,6 +611,7 @@ export async function getExactBboxes(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, 1);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
   const out = await runtimeEval<Array<{ id: string; bbox: Bbox }>>(
     `(() => {
@@ -627,6 +643,7 @@ export async function getRenderedBboxesAtTime(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, 1);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     await runtimeEval(
       `(async () => {
@@ -672,6 +689,7 @@ export async function screenshotAtTime(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, scale);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     await runtimeEval(
       `(async () => {
@@ -705,6 +723,7 @@ export async function screenshotInspectSinglePass(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, scale);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     const t = Math.max(0, timeMs);
     await runtimeEval(
@@ -830,9 +849,13 @@ export async function captureFrames(
     if (!browserConn || !pageSessionId) throw new Error("Browser not started.");
     const { w, h } = scaledSize(width, height, scale);
     await applyViewport(w, h, pageSessionId);
+    assertSvgForPage(svgText);
     await setDocumentHtml(htmlWrapper(svgText, w, h));
     const safeFps = Math.max(1, fps);
     const totalFrames = Math.max(1, Math.round((durationMs / 1000) * safeFps));
+    if (totalFrames > 18000) {
+      throw new Error("Rejected: frame count exceeds 18000.");
+    }
     for (let i = 0; i < totalFrames; i++) {
       const t = (i * 1000) / safeFps;
       await runtimeEval(

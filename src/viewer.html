@@ -248,7 +248,7 @@
       frame.setAttribute('height', String(dims.h));
       frame.style.width = dims.w + 'px';
       frame.style.height = dims.h + 'px';
-      frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}svg{display:block}</style></head><body>' + text + '</body></html>';
+      frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:;"><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}svg{display:block}</style></head><body>' + text + '</body></html>';
       playing = true;
       playpause.textContent = 'Pause';
       // Only reset the camera on first load, path switch, or canvas resize.

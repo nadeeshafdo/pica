@@ -185,6 +185,21 @@ function previewField(): { previewUrl?: string } {
   return url ? { previewUrl: url } : {};
 }
 
+function assertCanvasBounds(width: number, height: number, fps: number, durationMs: number): void {
+  if (!Number.isFinite(width) || width < 1 || width > 8192) {
+    throw new Error(`Canvas width ${width} out of range [1, 8192].`);
+  }
+  if (!Number.isFinite(height) || height < 1 || height > 8192) {
+    throw new Error(`Canvas height ${height} out of range [1, 8192].`);
+  }
+  if (!Number.isFinite(fps) || fps <= 0 || fps > 120) {
+    throw new Error(`Canvas fps ${fps} out of range (0, 120].`);
+  }
+  if (!Number.isFinite(durationMs) || durationMs < 1 || durationMs > 600000) {
+    throw new Error(`Canvas durationMs ${durationMs} out of range [1, 600000].`);
+  }
+}
+
 // ---------- Handlers ----------
 
 export async function handleCreate(input: z.input<typeof CreateSchema>): Promise<ToolResult> {
@@ -275,8 +290,8 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
   }
 }
 
-const PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-bg", "pica-root"]);
-const UPDATE_PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-root"]);
+const PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-bg", "pica-root", "pica-debug-overlay"]);
+const UPDATE_PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-root", "pica-debug-overlay"]);
 const SAFE_BG_ATTRS = new Set(["fill", "opacity", "fill-opacity"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -348,6 +363,9 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
         }
         if (isForbiddenTag(op.id)) {
           throw new Error(`pica_patch add failed: id '#${op.id}' is forbidden.`);
+        }
+        if (PROTECTED_IDS.has(op.id)) {
+          throw new Error(`pica_patch add failed: '#${op.id}' is protected and cannot be added.`);
         }
         const attrs = sanitizeAttrs(op.attrs);
         if (op.textContent) assertNoScript(op.textContent);
@@ -923,7 +941,9 @@ export async function handleInspect(input: z.input<typeof InspectSchema>): Promi
   }
   try {
     const parsed = parsePica(stripDebugOverlay(raw));
+    assertCanvasBounds(parsed.width, parsed.height, parsed.meta.fps, parsed.meta.durationMs);
     const clean = stripDebugOverlay(raw);
+    assertSafeSvgTree(loadXmlDoc(clean));
     const animated = parsed.animations.length > 0;
     // Cap preview width so 4K canvases never flood agent context.
     const effScale = Math.max(
@@ -1009,7 +1029,9 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
   }
   try {
     const parsed = parsePica(raw);
+    assertCanvasBounds(parsed.width, parsed.height, parsed.meta.fps, parsed.meta.durationMs);
     const clean = stripDebugOverlay(raw);
+    assertSafeSvgTree(loadXmlDoc(clean));
     const w = Math.round(parsed.width * scale);
     const h = Math.round(parsed.height * scale);
 
