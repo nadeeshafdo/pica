@@ -243,11 +243,6 @@ function touchIdle(): void {
 type SpawnProc = ReturnType<typeof Bun.spawn>;
 
 async function waitForProcExit(proc: SpawnProc, timeoutMs: number): Promise<boolean> {
-  try {
-    if (proc.exitCode !== null && proc.exitCode !== undefined) return true;
-  } catch {
-    // fall through to wait
-  }
   let done = false;
   try {
     await Promise.race([
@@ -266,18 +261,13 @@ async function waitForProcExit(proc: SpawnProc, timeoutMs: number): Promise<bool
   } catch {
     // ignore
   }
-  if (done) return true;
-  try {
-    return proc.exitCode !== null && proc.exitCode !== undefined;
-  } catch {
-    return done;
-  }
+  return done;
 }
 
 async function terminateProc(proc: SpawnProc | null): Promise<void> {
   if (!proc) return;
   try {
-    if (proc.exitCode === null || proc.exitCode === undefined) proc.kill();
+    proc.kill();
   } catch {
     // ignore
   }
@@ -296,10 +286,18 @@ async function removeDirWithRetry(dir: string | null): Promise<void> {
   if (!dir) return;
   try {
     await rm(dir, { recursive: true, force: true });
-    return;
   } catch {
-    // retry once after a short delay
+    // fall through to existence check and retry
   }
+  let stillExists = false;
+  try {
+    const { stat } = await import("node:fs/promises");
+    await stat(dir);
+    stillExists = true;
+  } catch {
+    stillExists = false;
+  }
+  if (!stillExists) return;
   await new Promise((r) => setTimeout(r, 100));
   try {
     await rm(dir, { recursive: true, force: true });
