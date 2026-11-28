@@ -118,6 +118,9 @@ export function assertWellFormedXml(xml: string): void {
     /<(style|metadata)(\s[^>]*)?>[\s\S]*?<\/\1\s*>/gi,
     (_m, tag: string, attrs: string | undefined) => `<${tag}${attrs ?? ""}></${tag}>`,
   );
+  if (/&(?!(amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;))/.test(s)) {
+    throw new Error("Invalid XML: unescaped & must be written as &amp;.");
+  }
   const tagRe = /<\/?([A-Za-z_][\w:.-]*)(?:[^>"']|"[^"]*"|'[^']*')*\/?>/g;
   const stack: string[] = [];
   let m: RegExpExecArray | null;
@@ -397,7 +400,7 @@ export function assertSafeAttrValue(attrName: string, value: string): void {
   }
   const lowerName = attrName.toLowerCase();
   if (lowerName === "xmlns" || lowerName.startsWith("xmlns:")) return;
-  if (cleaned.includes("http:") || cleaned.includes("https:")) {
+  if (cleaned.includes("http:") || cleaned.includes("https:") || cleaned.includes("file:")) {
     throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
   }
   if (/(^|[\s"'\(,])\/\//.test(cleaned)) {
