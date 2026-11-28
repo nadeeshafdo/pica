@@ -552,6 +552,12 @@ function animationEntryName(entry: string): string {
   return first;
 }
 
+function timingPortion(entry: string): string {
+  const trimmed = entry.trim();
+  const idx = trimmed.search(/\s/);
+  return idx < 0 ? "" : trimmed.slice(idx + 1);
+}
+
 function parseEntryTiming(entry: string): { durationMs: number; delayMs: number; iterations: number } {
   const timeRe = /(\d+(?:\.\d+)?)(ms|s)\b/gi;
   const times: number[] = [];
@@ -565,7 +571,7 @@ function parseEntryTiming(entry: string): { durationMs: number; delayMs: number;
   const durationMs = times[0] ?? 1000;
   const delayMs = times[1] ?? 0;
   let iterations = 1;
-  if (/infinite/i.test(entry)) {
+  if (/\binfinite\b/i.test(timingPortion(entry))) {
     iterations = Number.POSITIVE_INFINITY;
   } else {
     const withoutTimes = entry.replace(/(\d+(?:\.\d+)?)(ms|s)\b/gi, " ");
@@ -596,7 +602,7 @@ function recalcDurationMs(css: string, baseDurationMs: number): number {
     if (!decl) continue;
     for (const entry of splitAnimationList(decl)) {
       if (!entry.trim()) continue;
-      if (/infinite/i.test(entry)) continue;
+      if (/\binfinite\b/i.test(timingPortion(entry))) continue;
       const { durationMs, delayMs, iterations } = parseEntryTiming(entry);
       if (!Number.isFinite(iterations)) continue;
       const end = delayMs + durationMs * iterations;

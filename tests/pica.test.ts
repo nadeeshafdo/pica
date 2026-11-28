@@ -930,6 +930,19 @@ describe("animation stacking and duration", () => {
       read = await handleRead({ path, bboxMode: "fast" });
       j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
       expect(j.meta.durationMs).toBe(5000);
+      expect(
+        (
+          await handleAnimate({
+            path,
+            name: "infinitePulse",
+            keyframes: "0%{opacity:0}100%{opacity:1}",
+            animations: [{ id: "r1", durationMs: 6000 }],
+          })
+        ).isError,
+      ).toBeFalsy();
+      read = await handleRead({ path, bboxMode: "fast" });
+      j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
+      expect(j.meta.durationMs).toBe(6000);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

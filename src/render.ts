@@ -34,7 +34,19 @@ function resolveFontFamilies(): { sans: string; serif: string; mono: string; fil
   const serif = probeFont("DejaVu Serif") ?? probeFont("serif") ?? "DejaVu Serif";
   const mono = probeFont("DejaVu Sans Mono") ?? probeFont("monospace") ?? "DejaVu Sans Mono";
   const files: string[] = [];
-  for (const req of ["DejaVu Sans", "DejaVu Serif", "DejaVu Sans Mono", sans, serif, mono]) {
+  for (const req of [
+    "DejaVu Sans",
+    "DejaVu Serif",
+    "DejaVu Sans Mono",
+    sans,
+    serif,
+    mono,
+    `${sans}:bold`,
+    `${sans}:italic`,
+    `${sans}:bold:italic`,
+    `${serif}:bold`,
+    `${mono}:bold`,
+  ]) {
     const p = probeFontFile(req);
     if (p && !files.includes(p)) {
       try {

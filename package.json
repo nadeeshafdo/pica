@@ -1,7 +1,7 @@
 {
   "name": "pica-mcp",
   "version": "0.1.2",
-  "description": "Local headless 2D SVG vector design and animation MCP server for coding agents - draw, animate and export vectors locally with no cloud (distinct from unrelated Pica integration-platform tools)",
+  "description": "Local headless 2D SVG vector design and animation MCP server for coding agents - draw, animate, and export vectors locally with no cloud",
   "license": "MIT",
   "publishConfig": {
     "access": "public"

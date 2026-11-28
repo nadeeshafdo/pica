@@ -311,14 +311,25 @@ export async function closeBrowser(): Promise<void> {
     clearTimeout(idleTimer);
     idleTimer = null;
   }
-  try {
-    browserConn?.close();
-  } catch {
-    // ignore
-  }
+  const conn = browserConn;
   browserConn = null;
   pageSessionId = null;
   pageTargetId = null;
+  if (conn && !conn.closed) {
+    try {
+      await Promise.race([
+        conn.send("Browser.close", {}).catch(() => undefined),
+        new Promise((r) => setTimeout(r, 500)),
+      ]);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    conn?.close();
+  } catch {
+    // ignore
+  }
   const proc = browserProc;
   browserProc = null;
   const dir = browserUserDir;
