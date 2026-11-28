@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   captureFrames,
   closeBrowser,
+  ensureBrowser,
   findChromeBinary,
   getRenderedBboxesAtTime,
   isAllowedRequestUrl,
@@ -581,6 +582,25 @@ describe("chromium", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 180000);
+
+  test("closeBrowser removes its pica-chrome temp directory", async () => {
+    if (!findChromeBinary()) {
+      console.error("skip temp cleanup test: chromium missing");
+      return;
+    }
+    const { readdir } = await import("node:fs/promises");
+    await closeBrowser();
+    const before = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+    await ensureBrowser();
+    const during = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+    const created = during.filter((n) => !before.includes(n));
+    expect(created.length).toBeGreaterThan(0);
+    await closeBrowser();
+    const after = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+    for (const n of created) {
+      expect(after).not.toContain(n);
+    }
+  }, 120000);
 });
 
 describe("hardening", () => {

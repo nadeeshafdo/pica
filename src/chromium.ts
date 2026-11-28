@@ -240,6 +240,74 @@ function touchIdle(): void {
   }
 }
 
+type SpawnProc = ReturnType<typeof Bun.spawn>;
+
+async function waitForProcExit(proc: SpawnProc, timeoutMs: number): Promise<boolean> {
+  try {
+    if (proc.exitCode !== null && proc.exitCode !== undefined) return true;
+  } catch {
+    // fall through to wait
+  }
+  let done = false;
+  try {
+    await Promise.race([
+      (async () => {
+        try {
+          await proc.exited;
+        } catch {
+          // exit still counts as done
+        }
+        done = true;
+      })(),
+      (async () => {
+        await new Promise((r) => setTimeout(r, timeoutMs));
+      })(),
+    ]);
+  } catch {
+    // ignore
+  }
+  if (done) return true;
+  try {
+    return proc.exitCode !== null && proc.exitCode !== undefined;
+  } catch {
+    return done;
+  }
+}
+
+async function terminateProc(proc: SpawnProc | null): Promise<void> {
+  if (!proc) return;
+  try {
+    if (proc.exitCode === null || proc.exitCode === undefined) proc.kill();
+  } catch {
+    // ignore
+  }
+  const exited = await waitForProcExit(proc, 2000);
+  if (!exited) {
+    try {
+      (proc as unknown as { kill: (sig: string) => void }).kill("SIGKILL");
+    } catch {
+      // ignore
+    }
+    await waitForProcExit(proc, 1000);
+  }
+}
+
+async function removeDirWithRetry(dir: string | null): Promise<void> {
+  if (!dir) return;
+  try {
+    await rm(dir, { recursive: true, force: true });
+    return;
+  } catch {
+    // retry once after a short delay
+  }
+  await new Promise((r) => setTimeout(r, 100));
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch {
+    // ignore
+  }
+}
+
 export async function closeBrowser(): Promise<void> {
   if (idleTimer) {
     clearTimeout(idleTimer);
@@ -253,22 +321,15 @@ export async function closeBrowser(): Promise<void> {
   browserConn = null;
   pageSessionId = null;
   pageTargetId = null;
-  if (browserProc) {
-    try {
-      browserProc.kill();
-    } catch {
-      // ignore
-    }
-    browserProc = null;
+  const proc = browserProc;
+  browserProc = null;
+  const dir = browserUserDir;
+  browserUserDir = null;
+  if (proc) {
+    await terminateProc(proc).catch(() => undefined);
   }
-  if (browserUserDir) {
-    const dir = browserUserDir;
-    browserUserDir = null;
-    try {
-      await rm(dir, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
+  if (dir) {
+    await removeDirWithRetry(dir).catch(() => undefined);
   }
 }
 
@@ -436,19 +497,20 @@ async function startBrowser(): Promise<void> {
         browserConn = null;
         pageSessionId = null;
         pageTargetId = null;
-        if (browserProc) {
-          try {
-            browserProc.kill();
-          } catch {
-            // ignore
-          }
-          browserProc = null;
+        const attemptProc = browserProc;
+        browserProc = null;
+        if (attemptProc) {
+          await terminateProc(attemptProc).catch(() => undefined);
         }
         if (attempt === 0 && !envNoSandbox) {
           console.error(`[pica] Chromium launch failed, retrying with --no-sandbox: ${String(e)}`);
           continue;
         }
-        await closeBrowser().catch(() => undefined);
+        const failedDir = browserUserDir;
+        browserUserDir = null;
+        if (failedDir) {
+          await removeDirWithRetry(failedDir).catch(() => undefined);
+        }
         throw e;
       }
     }
