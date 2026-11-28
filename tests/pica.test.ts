@@ -1374,6 +1374,32 @@ describe("canvas configuration", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 60000);
+
+  test("background rejects empty and unsupported values", async () => {
+    const { CreateSchema, ConfigureSchema } = await import("../src/tools.js");
+    expect(CreateSchema.safeParse({ path: "x.pica.svg", background: "" }).success).toBe(false);
+    expect(CreateSchema.safeParse({ path: "x.pica.svg", background: "   " }).success).toBe(false);
+    expect(ConfigureSchema.safeParse({ path: "x.pica.svg", background: "" }).success).toBe(false);
+    expect(ConfigureSchema.safeParse({ path: "x.pica.svg", background: "   " }).success).toBe(false);
+    const dir = await mkdtemp(join(tmpdir(), "pica-bgcheck-"));
+    try {
+      const emptyCreate = await handleCreate({ path: join(dir, "e.pica.svg"), background: "" });
+      expect(emptyCreate.isError).toBe(true);
+      const blankCreate = await handleCreate({ path: join(dir, "w.pica.svg"), background: "   " });
+      expect(blankCreate.isError).toBe(true);
+      const unsafeCreate = await handleCreate({
+        path: join(dir, "u.pica.svg"),
+        background: "url(data:image/svg+xml;base64,PHN2Zz4=)",
+      });
+      expect(unsafeCreate.isError).toBe(true);
+      const okPath = join(dir, "ok.pica.svg");
+      expect((await handleCreate({ path: okPath, background: "#ffffff" })).isError).toBeFalsy();
+      expect((await handleConfigure({ path: okPath, background: "" })).isError).toBe(true);
+      expect((await handleConfigure({ path: okPath, background: "   " })).isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 });
 
 describe("geometry and render polish", () => {

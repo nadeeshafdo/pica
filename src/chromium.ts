@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import { rmSync } from "node:fs";
-import type { Bbox } from "./pica-file.js";
+import { isSafeDataUrl, type Bbox } from "./pica-file.js";
 
 const CHROME_CANDIDATES = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"];
 
@@ -378,21 +378,11 @@ async function readBrowserEndpoint(proc: ReturnType<typeof Bun.spawn>): Promise<
   throw new Error("Timed out waiting for Chromium DevTools endpoint. Is chromium installed and runnable? If the sandbox is restricted, set PICA_CHROME_NO_SANDBOX=1.");
 }
 
-const SAFE_DATA_PREFIXES = [
-  "data:image/png",
-  "data:image/jpeg",
-  "data:image/webp",
-  "data:image/gif",
-  "data:font/",
-  "data:application/font-woff",
-  "data:application/font-woff2",
-];
-
 export function isAllowedRequestUrl(url: string): boolean {
   if (url === "about:blank") return true;
   const lower = url.toLowerCase().replace(/[\x00-\x20\x7F]+/g, "");
   if (lower.startsWith("data:")) {
-    return SAFE_DATA_PREFIXES.some((p) => lower.startsWith(p));
+    return isSafeDataUrl(lower);
   }
   return false;
 }

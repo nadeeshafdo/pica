@@ -51,7 +51,7 @@ export const CreateSchema = z.object({
   path: z.string().min(1).describe("Output .pica.svg file path"),
   width: z.number().int().positive().max(8192).default(800).describe("Canvas width in px"),
   height: z.number().int().positive().max(8192).default(600).describe("Canvas height in px"),
-  background: z.string().default("#ffffff").describe("Canvas background color (CSS color)"),
+  background: z.string().trim().min(1).default("#ffffff").describe("Canvas background color (CSS color)"),
   fps: z.number().positive().max(120).default(30).describe("Frames per second for animation export"),
   durationMs: z.number().int().positive().max(600000).default(2000).describe("Timeline duration in ms"),
 });
@@ -132,7 +132,7 @@ export const ConfigureSchema = z.object({
   path: z.string().min(1).describe("Target .pica.svg file path"),
   width: z.number().int().positive().max(8192).optional().describe("Canvas width in px"),
   height: z.number().int().positive().max(8192).optional().describe("Canvas height in px"),
-  background: z.string().optional().describe("Canvas background CSS color"),
+  background: z.string().trim().min(1).optional().describe("Canvas background CSS color"),
   fps: z.number().positive().max(120).optional().describe("Frames per second for animated exports"),
   durationMs: z.number().int().positive().max(600000).optional().describe("Timeline duration in ms"),
 });
@@ -192,7 +192,9 @@ export async function handleCreate(input: z.input<typeof CreateSchema>): Promise
     const safePath = resolveSafePath(input.path);
     const width = input.width ?? 800;
     const height = input.height ?? 600;
-    const background = input.background ?? "#ffffff";
+    const background = (input.background ?? "#ffffff").trim();
+    if (background.length === 0) throw new Error("pica_create failed: background must not be empty.");
+    assertSafeAttrValue("fill", background);
     const fps = input.fps ?? 30;
     const durationMs = input.durationMs ?? 2000;
     const svg = buildPicaSvg({
@@ -825,15 +827,17 @@ export async function handleConfigure(input: z.input<typeof ConfigureSchema>): P
       svg.setAttribute("viewBox", `0 0 ${nextW} ${nextH}`);
     }
     if (input.background !== undefined) {
-      assertSafeAttrValue("fill", input.background);
+      const trimmedBg = input.background.trim();
+      if (trimmedBg.length === 0) throw new Error("pica_configure failed: background must not be empty.");
+      assertSafeAttrValue("fill", trimmedBg);
       const bg = getElById(doc, "pica-bg");
       if (!bg) throw new Error("pica_configure failed: #pica-bg not found.");
-      bg.setAttribute("fill", input.background);
+      bg.setAttribute("fill", trimmedBg);
     }
     const metaEl = getElById(doc, "pica-meta");
     if (!metaEl) throw new Error("pica_configure failed: #pica-meta not found.");
     const nextFps = input.fps ?? meta.fps;
-    const nextBg = input.background ?? meta.background;
+    const nextBg = input.background !== undefined ? input.background.trim() : meta.background;
     const nextBase = input.durationMs ?? meta.baseDurationMs ?? meta.durationMs;
     const recalc = recalcDurationMs(css, nextBase);
     metaEl.textContent = JSON.stringify({
