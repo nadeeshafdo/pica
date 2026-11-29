@@ -191,7 +191,7 @@ Renders a PNG preview and returns an MCP image block plus a short text summary f
 - `maxWidth` (int, default `1024`, max `8192`): Caps output PNG width so large canvases do not flood agent context windows.
 
 ### `pica_export`
-Exports clean assets (debug overlays are always stripped). MP4 uses `yuv420p`, so transparent backgrounds encode as black; use an opaque `background` when a dark backdrop is not wanted. Dimensions are rounded up to even values for MP4 encoding.
+Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding.
 
 - `path` (string, required): Input `.pica.svg` file path.
 - `format` (`"svg" | "png" | "jpg" | "jpeg" | "webp" | "mp4"`, required): Output format.
