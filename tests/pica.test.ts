@@ -1829,6 +1829,10 @@ describe("v0.1.3 reliability", () => {
   test("file url rejected while normal style allowed", async () => {
     const { assertSafeAttrValue } = await import("../src/pica-file.js");
     expect(() => assertSafeAttrValue("href", "file:///etc/passwd")).toThrow();
+    expect(() => assertSafeAttrValue("href", "ws://evil/x")).toThrow();
+    expect(() => assertSafeAttrValue("href", "ftp://evil/x")).toThrow();
+    expect(() => assertSafeAttrValue("href", "tel:+123")).toThrow();
+    expect(() => assertSafeAttrValue("fill", "url(ws://evil/x)")).toThrow();
     expect(() => assertSafeAttrValue("style", "fill:red")).not.toThrow();
     expect(() => assertSafeAttrValue("fill", "red")).not.toThrow();
   });
