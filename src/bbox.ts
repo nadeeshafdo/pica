@@ -55,17 +55,19 @@ export function unionBboxes(boxes: Bbox[]): Bbox {
 /**
  * Tokenize an SVG path `d` attribute into commands and numbers.
  * Numbers follow SVG grammar (optional sign, decimals, exponents).
+ * Raw text is kept for arc flag splitting (for example `01` holds two flags).
  */
-function tokenizePath(d: string): Array<{ kind: "cmd"; v: string } | { kind: "num"; v: number }> {
-  const out: Array<{ kind: "cmd"; v: string } | { kind: "num"; v: number }> = [];
+function tokenizePath(d: string): Array<{ kind: "cmd"; v: string } | { kind: "num"; v: number; raw: string }> {
+  const out: Array<{ kind: "cmd"; v: string } | { kind: "num"; v: number; raw: string }> = [];
   const re = /([AaCcHhLlMmQqSsTtVvZz])|(-?\d*\.?\d+(?:[eE][-+]?\d+)?)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(d)) !== null) {
     if (m[1] !== undefined) {
       out.push({ kind: "cmd", v: m[1] });
     } else if (m[2] !== undefined && m[2].length > 0 && m[2] !== "-" && m[2] !== "." && m[2] !== "-.") {
-      const n = Number.parseFloat(m[2]);
-      if (Number.isFinite(n)) out.push({ kind: "num", v: n });
+      const raw = m[2];
+      const n = Number.parseFloat(raw);
+      if (Number.isFinite(n)) out.push({ kind: "num", v: n, raw });
     }
   }
   return out;
@@ -144,6 +146,79 @@ export function pathBbox(d: string): Bbox {
       i++;
       continue;
     }
+    const rel = cmd === cmd.toLowerCase();
+    const C = cmd.toUpperCase();
+    if (C === "A") {
+      let j = i;
+      const takeNumber = (): number | null => {
+        const tok = toks[j] as { kind: string; v: number; raw?: string } | undefined;
+        if (!tok || tok.kind !== "num") return null;
+        j++;
+        return tok.v as number;
+      };
+      const takeFlag = (): number | null => {
+        const tok = toks[j] as { kind: string; v: number; raw?: string } | undefined;
+        if (!tok || tok.kind !== "num") return null;
+        const raw = tok.raw ?? String(tok.v);
+        const first = raw[0];
+        if (first !== "0" && first !== "1") return null;
+        const flag = first === "1" ? 1 : 0;
+        if (raw.length === 1) {
+          j++;
+        } else {
+          const rest = raw.slice(1);
+          const restNum = Number.parseFloat(rest);
+          if (rest.length === 0 || !Number.isFinite(restNum)) {
+            j++;
+          } else {
+            tok.v = restNum;
+            tok.raw = rest;
+          }
+        }
+        return flag;
+      };
+      const rxRaw = takeNumber();
+      const ryRaw = takeNumber();
+      const rotRaw = takeNumber();
+      const largeArc = takeFlag();
+      const sweep = takeFlag();
+      const xRel = takeNumber();
+      const yRel = takeNumber();
+      if (
+        rxRaw === null ||
+        ryRaw === null ||
+        rotRaw === null ||
+        largeArc === null ||
+        sweep === null ||
+        xRel === null ||
+        yRel === null
+      ) {
+        break;
+      }
+      i = j;
+      const rx = Math.abs(rxRaw);
+      const ry = Math.abs(ryRaw);
+      const x = (xRel as number) + (rel ? cx : 0);
+      const y = (yRel as number) + (rel ? cy : 0);
+      push(cx, cy);
+      push(x, y);
+      // Conservative radius bounds so flat chords keep area.
+      if (rx > 0 && ry > 0) {
+        const mx = (cx + x) / 2;
+        const my = (cy + y) / 2;
+        if (Math.abs(y - cy) < ry * 2) {
+          push(mx, Math.min(cy, y) - ry);
+          push(mx, Math.max(cy, y) + ry);
+        }
+        if (Math.abs(x - cx) < rx * 2) {
+          push(Math.min(cx, x) - rx, my);
+          push(Math.max(cx, x) + rx, my);
+        }
+      }
+      cx = x;
+      cy = y;
+      continue;
+    }
     // Collect one segment worth of numbers; stop if a command intervenes.
     const args: number[] = [];
     while (args.length < need && i < toks.length) {
@@ -153,8 +228,6 @@ export function pathBbox(d: string): Bbox {
       i++;
     }
     if (args.length < need) break;
-    const rel = cmd === cmd.toLowerCase();
-    const C = cmd.toUpperCase();
     if (C === "M") {
       const x = (args[0] as number) + (rel ? cx : 0);
       const y = (args[1] as number) + (rel ? cy : 0);
@@ -215,29 +288,6 @@ export function pathBbox(d: string): Bbox {
       cx = x;
       cy = y;
       push(x, y);
-    } else if (C === "A") {
-      // rx ry x-axis-rotation large-arc-flag sweep-flag x y
-      const rx = Math.abs(args[0] as number);
-      const ry = Math.abs(args[1] as number);
-      const x = (args[5] as number) + (rel ? cx : 0);
-      const y = (args[6] as number) + (rel ? cy : 0);
-      push(cx, cy);
-      push(x, y);
-      // Conservative radius bounds so flat chords keep area.
-      if (rx > 0 && ry > 0) {
-        const mx = (cx + x) / 2;
-        const my = (cy + y) / 2;
-        if (Math.abs(y - cy) < ry * 2) {
-          push(mx, Math.min(cy, y) - ry);
-          push(mx, Math.max(cy, y) + ry);
-        }
-        if (Math.abs(x - cx) < rx * 2) {
-          push(Math.min(cx, x) - rx, my);
-          push(Math.max(cx, x) + rx, my);
-        }
-      }
-      cx = x;
-      cy = y;
     }
     // Loop continues with same cmd for implicit repetition; a new cmd token
     // switches. M handled its switch to L above.

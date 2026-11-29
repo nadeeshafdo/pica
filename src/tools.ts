@@ -577,10 +577,11 @@ function timingPortion(entry: string): string {
 }
 
 function parseEntryTiming(entry: string): { durationMs: number; delayMs: number; iterations: number } {
+  const timing = timingPortion(entry);
   const timeRe = /(\d+(?:\.\d+)?)(ms|s)\b/gi;
   const times: number[] = [];
   let m: RegExpExecArray | null;
-  while ((m = timeRe.exec(entry)) !== null) {
+  while ((m = timeRe.exec(timing)) !== null) {
     const num = Number.parseFloat(m[1] as string);
     const unit = (m[2] as string).toLowerCase();
     if (!Number.isFinite(num)) continue;
@@ -589,10 +590,10 @@ function parseEntryTiming(entry: string): { durationMs: number; delayMs: number;
   const durationMs = times[0] ?? 1000;
   const delayMs = times[1] ?? 0;
   let iterations = 1;
-  if (/\binfinite\b/i.test(timingPortion(entry))) {
+  if (/\binfinite\b/i.test(timing)) {
     iterations = Number.POSITIVE_INFINITY;
   } else {
-    const withoutTimes = entry.replace(/(\d+(?:\.\d+)?)(ms|s)\b/gi, " ");
+    const withoutTimes = timing.replace(/(\d+(?:\.\d+)?)(ms|s)\b/gi, " ");
     const withoutFuncs = withoutTimes.replace(/\([^)]*\)/g, " ");
     const withoutName = withoutFuncs.replace(/^\s*[A-Za-z_][A-Za-z0-9_-]*\s+/, " ");
     const numRe = /(^|\s)(\d+(?:\.\d+)?)(\s|,|$)/;
@@ -794,7 +795,7 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
     for (const t of input.animations ?? []) {
       const target = getElById(doc, t.id);
       if (!target) throw new Error(`pica_animate failed: target '#${t.id}' not found.`);
-      if (["pica-meta", "pica-defs", "pica-anim", "pica-root", "pica-bg"].includes(t.id)) {
+      if (PROTECTED_IDS.has(t.id)) {
         throw new Error(`pica_animate failed: target '#${t.id}' is protected.`);
       }
       if (t.easing !== undefined) assertSafeCssValue("easing", t.easing);

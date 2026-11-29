@@ -210,7 +210,7 @@ export async function exportAnimated(
           "-i",
           "-",
           "-vf",
-          "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+          "scale=ceil(iw/2)*2:ceil(ih/2)*2",
           "-c:v",
           "libx264",
           "-pix_fmt",
