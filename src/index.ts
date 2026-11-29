@@ -9,7 +9,7 @@ let preview: ReturnType<typeof startPreviewServer> = null;
 try {
   preview = startPreviewServer();
 } catch (e) {
-  console.error(`[pica] preview failed to start: ${String(e)}`);
+  console.error(`[rekix] preview failed to start: ${String(e)}`);
 }
 
 let shuttingDown = false;
@@ -38,4 +38,4 @@ void serveStdio(() => {
   // lifetime is tied to the stdio process via the handlers above.
   return createServer();
 });
-console.error("pica MCP server running on stdio");
+console.error("rekix MCP server running on stdio");

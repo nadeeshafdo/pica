@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>pica preview</title>
+<title>rekix preview</title>
 <style>
   :root { color-scheme: light; }
   * { box-sizing: border-box; }
@@ -69,7 +69,7 @@
 </head>
 <body>
 <header>
-  <h1>pica preview</h1>
+  <h1>rekix preview</h1>
   <span id="filepath">waiting for file</span>
   <span style="flex:1"></span>
   <button id="fit">Fit to screen</button>
@@ -221,7 +221,7 @@
       const res = await fetch('/svg', { cache: 'no-store' });
       if (!res.ok) { statusEl.textContent = 'no file yet'; return; }
       const text = await res.text();
-      const nextPath = res.headers.get('x-pica-path') || currentPath;
+      const nextPath = res.headers.get('x-rekix-path') || currentPath;
       const parsed = extractSvg(text);
       if (!parsed || !parsed.svg) { statusEl.textContent = 'parse failed'; return; }
       currentPath = nextPath;
@@ -231,7 +231,7 @@
       const dimsChanged = dims.w !== lastW || dims.h !== lastH;
       filepathEl.dataset.path = nextPath || '';
       try {
-        const meta = parsed.svg.querySelector('#pica-meta');
+        const meta = parsed.svg.querySelector('#rekix-meta');
         if (meta && meta.textContent) {
           const j = JSON.parse(meta.textContent.trim());
           if (typeof j.durationMs === 'number') {

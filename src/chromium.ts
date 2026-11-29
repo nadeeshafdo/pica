@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import { rmSync } from "node:fs";
-import { assertSafeSvgTree, isSafeDataUrl, loadXmlDoc, type Bbox } from "./pica-file.js";
+import { assertSafeSvgTree, isSafeDataUrl, loadXmlDoc, type Bbox } from "./rekix-file.js";
 
 const CHROME_CANDIDATES = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"];
 
@@ -240,8 +240,8 @@ function touchIdle(): void {
     void withCdpLock(async () => {
       if (lastTouchMs === 0) return;
       if (Date.now() - lastTouchMs < IDLE_MS - 250) return;
-      await closeBrowser().catch((e) => console.error(`[pica] browser idle cleanup failed: ${String(e)}`));
-    }).catch((e) => console.error(`[pica] browser idle cleanup failed: ${String(e)}`));
+      await closeBrowser().catch((e) => console.error(`[rekix] browser idle cleanup failed: ${String(e)}`));
+    }).catch((e) => console.error(`[rekix] browser idle cleanup failed: ${String(e)}`));
   }, IDLE_MS);
   if (typeof (idleTimer as unknown as { unref?: () => void }).unref === "function") {
     (idleTimer as unknown as { unref: () => void }).unref();
@@ -428,7 +428,7 @@ async function readBrowserEndpoint(proc: ReturnType<typeof Bun.spawn>): Promise<
       // ignore
     }
   }
-  throw new Error("Timed out waiting for Chromium DevTools endpoint. Is chromium installed and runnable? If the sandbox is restricted, set PICA_CHROME_NO_SANDBOX=1.");
+  throw new Error("Timed out waiting for Chromium DevTools endpoint. Is chromium installed and runnable? If the sandbox is restricted, set REKIX_CHROME_NO_SANDBOX=1.");
 }
 
 export function isAllowedRequestUrl(url: string): boolean {
@@ -486,7 +486,7 @@ async function startBrowser(): Promise<void> {
   starting = (async () => {
     const bin = findChromeBinary();
     if (!bin) throw new Error(chromeMissingMessage());
-    const userDir = await mkdtemp(join(tmpdir(), "pica-chrome-"));
+    const userDir = await mkdtemp(join(tmpdir(), "rekix-chrome-"));
     browserUserDir = userDir;
     const baseArgs = [
       "--headless",
@@ -498,7 +498,7 @@ async function startBrowser(): Promise<void> {
       `--user-data-dir=${userDir}`,
       "about:blank",
     ];
-    const envNoSandbox = process.env["PICA_CHROME_NO_SANDBOX"] === "1";
+    const envNoSandbox = process.env["REKIX_CHROME_NO_SANDBOX"] === "1";
     const withSandboxArgs = baseArgs;
     const noSandboxArgs = ["--headless", "--no-sandbox", ...baseArgs.slice(1)];
     const attempts = envNoSandbox ? [noSandboxArgs] : [withSandboxArgs, noSandboxArgs];
@@ -546,7 +546,7 @@ async function startBrowser(): Promise<void> {
           await terminateProc(attemptProc).catch(() => undefined);
         }
         if (attempt === 0 && !envNoSandbox) {
-          console.error(`[pica] Chromium launch failed, retrying with --no-sandbox: ${String(e)}`);
+          console.error(`[rekix] Chromium launch failed, retrying with --no-sandbox: ${String(e)}`);
           continue;
         }
         const failedDir = browserUserDir;
@@ -709,7 +709,7 @@ export async function getRenderedBboxesAtTime(
         const svg = document.querySelector('svg');
         if (!svg) return [];
         const svgRect = svg.getBoundingClientRect();
-        const root = document.querySelector('#pica-root');
+        const root = document.querySelector('#rekix-root');
         if (!root) return [];
         const els = Array.from(root.querySelectorAll('[id]'));
         return els.map((el) => {
@@ -822,10 +822,10 @@ export async function screenshotInspectSinglePass(
         const showGrid = ${showGrid ? "true" : "false"};
         const showIds = ${showIds ? "true" : "false"};
         const NS = 'http://www.w3.org/2000/svg';
-        let overlay = document.getElementById('pica-debug-overlay');
+        let overlay = document.getElementById('rekix-debug-overlay');
         if (overlay) overlay.remove();
         overlay = document.createElementNS(NS, 'g');
-        overlay.setAttribute('id', 'pica-debug-overlay');
+        overlay.setAttribute('id', 'rekix-debug-overlay');
         overlay.setAttribute('pointer-events', 'none');
         if (showGrid) {
           for (let x = 100; x < W; x += 100) {
@@ -862,7 +862,7 @@ export async function screenshotInspectSinglePass(
         }
         if (showIds) {
           const svgRect = svg.getBoundingClientRect();
-          const root = document.querySelector('#pica-root');
+          const root = document.querySelector('#rekix-root');
           const els = root ? Array.from(root.querySelectorAll('[id]')) : [];
           for (const el of els) {
             try {

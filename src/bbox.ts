@@ -1,4 +1,4 @@
-import type { Bbox } from "./pica-file.js";
+import type { Bbox } from "./rekix-file.js";
 
 function num(v: string | undefined, fallback = 0): number {
   if (v === undefined) return fallback;

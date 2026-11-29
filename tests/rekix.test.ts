@@ -18,7 +18,7 @@ import {
   isSafeDataUrl,
   normalizeCssForCheck,
   resolveSafePath,
-} from "../src/pica-file.js";
+} from "../src/rekix-file.js";
 import { normalizeFontAliases, renderPixels, renderPngBuffer } from "../src/render.js";
 import {
   handleAnimate,
@@ -49,11 +49,11 @@ function textOf(res: { content: Array<{ type: string; text?: string }> }): strin
   return (first as { text: string }).text;
 }
 
-describe("pica end-to-end", () => {
+describe("rekix end-to-end", () => {
   test("create -> patch -> animate -> read -> inspect -> exports", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-test-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-test-"));
     try {
-      const path = join(dir, "canvas.pica.svg");
+      const path = join(dir, "canvas.rekix.svg");
 
       // create
       const created = await handleCreate({
@@ -68,11 +68,11 @@ describe("pica end-to-end", () => {
       const createdJson = JSON.parse(textOf(created as never)) as { ok: boolean; path: string };
       expect(createdJson.ok).toBe(true);
       const raw0 = await Bun.file(path).text();
-      expect(raw0).toContain('id="pica-meta"');
-      expect(raw0).toContain('id="pica-defs"');
-      expect(raw0).toContain('id="pica-anim"');
-      expect(raw0).toContain('id="pica-bg"');
-      expect(raw0).toContain('id="pica-root"');
+      expect(raw0).toContain('id="rekix-meta"');
+      expect(raw0).toContain('id="rekix-defs"');
+      expect(raw0).toContain('id="rekix-anim"');
+      expect(raw0).toContain('id="rekix-bg"');
+      expect(raw0).toContain('id="rekix-root"');
 
       // patch: add shapes
       const patched = await handlePatch({
@@ -169,7 +169,7 @@ describe("pica end-to-end", () => {
       const e1 = await handleExport({ path, format: "svg", outPath: svgOut, scale: 1, quality: 90, animated: false });
       expect(e1.isError).toBeFalsy();
       expect(await Bun.file(svgOut).exists()).toBe(true);
-      expect((await Bun.file(svgOut).text()).includes("pica-debug-overlay")).toBe(false);
+      expect((await Bun.file(svgOut).text()).includes("rekix-debug-overlay")).toBe(false);
 
       const e2 = await handleExport({ path, format: "png", outPath: pngOut, scale: 2, quality: 90, animated: false });
       expect(e2.isError).toBeFalsy();
@@ -212,9 +212,9 @@ describe("pica end-to-end", () => {
 
 describe("fast geometry", () => {
   test("path commands, group union, text-anchor", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-geo-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-geo-"));
     try {
-      const path = join(dir, "geo.pica.svg");
+      const path = join(dir, "geo.rekix.svg");
       expect((await handleCreate({ path, width: 800, height: 600 })).isError).toBeFalsy();
 
       const addRes = await handlePatch({
@@ -260,9 +260,9 @@ describe("fast geometry", () => {
 
 describe("patch safety", () => {
   test("attr null removal, id validation, reorder cycle, defs sanitize", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-safe-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-safe-"));
     try {
-      const path = join(dir, "safe.pica.svg");
+      const path = join(dir, "safe.rekix.svg");
       expect((await handleCreate({ path, width: 400, height: 300 })).isError).toBeFalsy();
       expect(
         (
@@ -320,9 +320,9 @@ describe("patch safety", () => {
 
 describe("animation exactness", () => {
   test("substring-safe removal and transform-box", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-anim-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-anim-"));
     try {
-      const path = join(dir, "a.pica.svg");
+      const path = join(dir, "a.rekix.svg");
       expect((await handleCreate({ path, width: 400, height: 300 })).isError).toBeFalsy();
       expect(
         (
@@ -387,9 +387,9 @@ describe("animation exactness", () => {
   }, 60000);
 
   test("inspect maxWidth caps preview scale", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-wide-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-wide-"));
     try {
-      const path = join(dir, "wide.pica.svg");
+      const path = join(dir, "wide.rekix.svg");
       expect((await handleCreate({ path, width: 2000, height: 500 })).isError).toBeFalsy();
       const res = await handleInspect({ path, timeMs: 0, scale: 1 });
       expect(res.isError).toBeFalsy();
@@ -423,7 +423,7 @@ describe("chromium", () => {
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">` +
       `<rect width="200" height="100" fill="#111113"/>` +
-      `<text x="100" y="65" font-size="40" text-anchor="middle" fill="#f5f5f0" font-family="Inter, system-ui, sans-serif">pica</text>` +
+      `<text x="100" y="65" font-size="40" text-anchor="middle" fill="#f5f5f0" font-family="Inter, system-ui, sans-serif">rekix</text>` +
       `</svg>`;
     const { pixels, width, height } = renderPixels(svg, 1);
     expect(width).toBe(200);
@@ -434,7 +434,7 @@ describe("chromium", () => {
       const r = pixels[i] as number;
       if (r > 150) bright++;
     }
-    // "pica" at 40px must produce hundreds of near-white pixels, not a flat bg.
+    // "rekix" at 40px must produce hundreds of near-white pixels, not a flat bg.
     expect(bright).toBeGreaterThan(200);
   }, 30000);
 
@@ -443,9 +443,9 @@ describe("chromium", () => {
       console.error("skip chromium tests: chromium missing");
       return;
     }
-    const dir = await mkdtemp(join(tmpdir(), "pica-browsertest-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-browsertest-"));
     try {
-      const path = join(dir, "chrome.pica.svg");
+      const path = join(dir, "chrome.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 150, fps: 5, durationMs: 500 })).isError).toBeFalsy();
       expect(
         (
@@ -548,9 +548,9 @@ describe("chromium", () => {
       console.error("skip parallel inspect test: chromium missing");
       return;
     }
-    const dir = await mkdtemp(join(tmpdir(), "pica-par-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-par-"));
     try {
-      const path = join(dir, "par.pica.svg");
+      const path = join(dir, "par.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 150, durationMs: 1000 })).isError).toBeFalsy();
       expect(
         (
@@ -583,22 +583,22 @@ describe("chromium", () => {
     }
   }, 180000);
 
-  test("closeBrowser removes its pica-chrome temp directory", async () => {
+  test("closeBrowser removes its rekix-chrome temp directory", async () => {
     if (!findChromeBinary()) {
       console.error("skip temp cleanup test: chromium missing");
       return;
     }
     const { readdir } = await import("node:fs/promises");
     await closeBrowser();
-    const before = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+    const before = (await readdir(tmpdir())).filter((n) => n.startsWith("rekix-chrome-"));
     await ensureBrowser();
-    const during = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+    const during = (await readdir(tmpdir())).filter((n) => n.startsWith("rekix-chrome-"));
     const created = during.filter((n) => !before.includes(n));
     expect(created.length).toBeGreaterThan(0);
     await closeBrowser();
     let after: string[] = [];
     for (let i = 0; i < 25; i++) {
-      after = (await readdir(tmpdir())).filter((n) => n.startsWith("pica-chrome-"));
+      after = (await readdir(tmpdir())).filter((n) => n.startsWith("rekix-chrome-"));
       if (created.every((n) => !after.includes(n))) break;
       await new Promise((r) => setTimeout(r, 200));
     }
@@ -610,9 +610,9 @@ describe("chromium", () => {
 
 describe("hardening", () => {
   test("setDefs rejects event-handler, encoded js, foreignObject, style import", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-hard-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-hard-"));
     try {
-      const path = join(dir, "h.pica.svg");
+      const path = join(dir, "h.rekix.svg");
       expect((await handleCreate({ path, width: 400, height: 300 })).isError).toBeFalsy();
       const cases: Array<{ name: string; defs: string }> = [
         { name: "nospace-onload", defs: `<rect/onload=alert(1) />` },
@@ -631,44 +631,44 @@ describe("hardening", () => {
   }, 60000);
 
   test("patch update rejects skeleton mutations", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-skel-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-skel-"));
     try {
-      const path = join(dir, "s.pica.svg");
+      const path = join(dir, "s.rekix.svg");
       expect((await handleCreate({ path, width: 400, height: 300 })).isError).toBeFalsy();
-      for (const id of ["pica-meta", "pica-defs", "pica-anim", "pica-root"]) {
+      for (const id of ["rekix-meta", "rekix-defs", "rekix-anim", "rekix-root"]) {
         const res = await handlePatch({ path, ops: [{ op: "update", id, attrs: { fill: "red" } }] });
         expect(res.isError).toBe(true);
         expect(textOf(res as never)).toMatch(/protected/i);
       }
-      const bgBadAttr = await handlePatch({ path, ops: [{ op: "update", id: "pica-bg", attrs: { width: 5 } }] });
+      const bgBadAttr = await handlePatch({ path, ops: [{ op: "update", id: "rekix-bg", attrs: { width: 5 } }] });
       expect(bgBadAttr.isError).toBe(true);
-      const bgBadText = await handlePatch({ path, ops: [{ op: "update", id: "pica-bg", textContent: "hi" }] });
+      const bgBadText = await handlePatch({ path, ops: [{ op: "update", id: "rekix-bg", textContent: "hi" }] });
       expect(bgBadText.isError).toBe(true);
-      const bgBadId = await handlePatch({ path, ops: [{ op: "update", id: "pica-bg", attrs: { id: "x" } }] });
+      const bgBadId = await handlePatch({ path, ops: [{ op: "update", id: "rekix-bg", attrs: { id: "x" } }] });
       expect(bgBadId.isError).toBe(true);
-      const bgOk = await handlePatch({ path, ops: [{ op: "update", id: "pica-bg", attrs: { fill: "#000000" } }] });
+      const bgOk = await handlePatch({ path, ops: [{ op: "update", id: "rekix-bg", attrs: { fill: "#000000" } }] });
       expect(bgOk.isError).toBeFalsy();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   }, 60000);
 
-  test("PICA_ROOT traversal and ffmpeg outPath guard", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-root-"));
-    const old = process.env["PICA_ROOT"];
+  test("REKIX_ROOT traversal and ffmpeg outPath guard", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-root-"));
+    const old = process.env["REKIX_ROOT"];
     try {
-      const path = join(dir, "c.pica.svg");
+      const path = join(dir, "c.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
-      process.env["PICA_ROOT"] = dir;
-      const escape = join(dir, "..", "escape.pica.svg");
+      process.env["REKIX_ROOT"] = dir;
+      const escape = join(dir, "..", "escape.rekix.svg");
       const trav = await handleCreate({ path: escape, width: 100, height: 100 });
       expect(trav.isError).toBe(true);
-      expect(textOf(trav as never)).toMatch(/escapes PICA_ROOT/i);
+      expect(textOf(trav as never)).toMatch(/escapes REKIX_ROOT/i);
       expect(() => resolveSafePath(`${dir}/a\0b.svg`)).toThrow();
-      // Flag/protocol checks must run with PICA_ROOT unset so the raw
+      // Flag/protocol checks must run with REKIX_ROOT unset so the raw
       // outPath guard (not the jail) is what rejects them.
-      if (old === undefined) delete process.env["PICA_ROOT"];
-      else process.env["PICA_ROOT"] = old;
+      if (old === undefined) delete process.env["REKIX_ROOT"];
+      else process.env["REKIX_ROOT"] = old;
       const flag = await handleExport({ path, format: "png", outPath: "-evil.png", scale: 1, quality: 90, animated: false });
       expect(flag.isError).toBe(true);
       expect(textOf(flag as never)).toMatch(/ffmpeg flag/i);
@@ -676,8 +676,8 @@ describe("hardening", () => {
       expect(proto.isError).toBe(true);
       expect(textOf(proto as never)).toMatch(/protocol/i);
     } finally {
-      if (old === undefined) delete process.env["PICA_ROOT"];
-      else process.env["PICA_ROOT"] = old;
+      if (old === undefined) delete process.env["REKIX_ROOT"];
+      else process.env["REKIX_ROOT"] = old;
       await rm(dir, { recursive: true, force: true });
     }
   }, 60000);
@@ -691,8 +691,8 @@ describe("hardening", () => {
   });
 
   test("preview rejects cross-origin ws and accepts same-origin", async () => {
-    const oldPort = process.env["PICA_PORT"];
-    process.env["PICA_PORT"] = "0";
+    const oldPort = process.env["REKIX_PORT"];
+    process.env["REKIX_PORT"] = "0";
     const srv = startPreviewServer();
     try {
       if (!srv) {
@@ -713,16 +713,16 @@ describe("hardening", () => {
       } catch {
         // ignore
       }
-      if (oldPort === undefined) delete process.env["PICA_PORT"];
-      else process.env["PICA_PORT"] = oldPort;
+      if (oldPort === undefined) delete process.env["REKIX_PORT"];
+      else process.env["REKIX_PORT"] = oldPort;
     }
   }, 60000);
 
   test("preview falls back to ephemeral port when busy", async () => {
     const blocker = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("busy") });
     const busyPort = blocker.port;
-    const oldPort = process.env["PICA_PORT"];
-    process.env["PICA_PORT"] = String(busyPort);
+    const oldPort = process.env["REKIX_PORT"];
+    process.env["REKIX_PORT"] = String(busyPort);
     try {
       const srv = startPreviewServer();
       expect(srv).not.toBeNull();
@@ -741,14 +741,14 @@ describe("hardening", () => {
       } catch {
         // ignore
       }
-      if (oldPort === undefined) delete process.env["PICA_PORT"];
-      else process.env["PICA_PORT"] = oldPort;
+      if (oldPort === undefined) delete process.env["REKIX_PORT"];
+      else process.env["REKIX_PORT"] = oldPort;
     }
   }, 60000);
 
   test("closing one server instance keeps preview running", async () => {
-    const oldPort = process.env["PICA_PORT"];
-    process.env["PICA_PORT"] = "0";
+    const oldPort = process.env["REKIX_PORT"];
+    process.env["REKIX_PORT"] = "0";
     const srv = startPreviewServer();
     try {
       if (!srv) {
@@ -772,14 +772,14 @@ describe("hardening", () => {
       } catch {
         // ignore
       }
-      if (oldPort === undefined) delete process.env["PICA_PORT"];
-      else process.env["PICA_PORT"] = oldPort;
+      if (oldPort === undefined) delete process.env["REKIX_PORT"];
+      else process.env["REKIX_PORT"] = oldPort;
     }
   }, 60000);
 
   test("tool responses include live previewUrl when preview is active", async () => {
-    const oldPort = process.env["PICA_PORT"];
-    process.env["PICA_PORT"] = "0";
+    const oldPort = process.env["REKIX_PORT"];
+    process.env["REKIX_PORT"] = "0";
     const srv = startPreviewServer();
     try {
       if (!srv) {
@@ -787,9 +787,9 @@ describe("hardening", () => {
         return;
       }
       expect(getPreviewUrl()).toBe(`http://127.0.0.1:${srv.port}/`);
-      const dir = await mkdtemp(join(tmpdir(), "pica-previewurl-"));
+      const dir = await mkdtemp(join(tmpdir(), "rekix-previewurl-"));
       try {
-        const path = join(dir, "u.pica.svg");
+        const path = join(dir, "u.rekix.svg");
         const created = await handleCreate({ path, width: 200, height: 150 });
         expect(created.isError).toBeFalsy();
         expect((JSON.parse(textOf(created as never)) as { previewUrl?: string }).previewUrl).toBe(
@@ -829,17 +829,17 @@ describe("hardening", () => {
         // ignore
       }
       expect(getPreviewUrl()).toBeNull();
-      if (oldPort === undefined) delete process.env["PICA_PORT"];
-      else process.env["PICA_PORT"] = oldPort;
+      if (oldPort === undefined) delete process.env["REKIX_PORT"];
+      else process.env["REKIX_PORT"] = oldPort;
     }
   }, 60000);
 });
 
 describe("animation stacking and duration", () => {
   test("stacks, updates one, removes one", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-stack-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-stack-"));
     try {
-      const path = join(dir, "s.pica.svg");
+      const path = join(dir, "s.rekix.svg");
       expect((await handleCreate({ path, width: 400, height: 300 })).isError).toBeFalsy();
       expect(
         (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 10, height: 10 } }] })).isError,
@@ -873,9 +873,9 @@ describe("animation stacking and duration", () => {
   }, 60000);
 
   test("durationMs grows and shrinks to base", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-dur-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-dur-"));
     try {
-      const path = join(dir, "d.pica.svg");
+      const path = join(dir, "d.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200, durationMs: 2000 })).isError).toBeFalsy();
       expect(
         (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5 } }] })).isError,
@@ -897,9 +897,9 @@ describe("animation stacking and duration", () => {
   }, 60000);
 
   test("infinite animations keep base duration while finite extends it", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-infinite-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-infinite-"));
     try {
-      const path = join(dir, "i.pica.svg");
+      const path = join(dir, "i.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200, durationMs: 4000 })).isError).toBeFalsy();
       expect(
         (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5 } }] })).isError,
@@ -997,9 +997,9 @@ describe("chromium hardening and timed export", () => {
       console.error("skip exact bbox time test: chromium missing");
       return;
     }
-    const dir = await mkdtemp(join(tmpdir(), "pica-bbox-t-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-bbox-t-"));
     try {
-      const path = join(dir, "b.pica.svg");
+      const path = join(dir, "b.rekix.svg");
       expect((await handleCreate({ path, width: 300, height: 200 })).isError).toBeFalsy();
       expect(
         (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 10, y: 20, width: 40, height: 30, fill: "red" } }] })).isError,
@@ -1008,8 +1008,8 @@ describe("chromium hardening and timed export", () => {
         (await handleAnimate({ path, name: "slide", keyframes: "0%{transform:translateX(0)}100%{transform:translateX(80px)}", animations: [{ id: "r1", durationMs: 1000 }] })).isError,
       ).toBeFalsy();
       const raw = await Bun.file(path).text();
-      const { parsePica, stripDebugOverlay } = await import("../src/pica-file.js");
-      const parsed = parsePica(stripDebugOverlay(raw));
+      const { parseRekix, stripDebugOverlay } = await import("../src/rekix-file.js");
+      const parsed = parseRekix(stripDebugOverlay(raw));
       void parsed;
       const b0 = await getRenderedBboxesAtTime(stripDebugOverlay(raw), 300, 200, 0);
       const b1 = await getRenderedBboxesAtTime(stripDebugOverlay(raw), 300, 200, 1000);
@@ -1028,9 +1028,9 @@ describe("chromium hardening and timed export", () => {
       console.error("skip timed export test: chromium missing");
       return;
     }
-    const dir = await mkdtemp(join(tmpdir(), "pica-texp-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-texp-"));
     try {
-      const path = join(dir, "t.pica.svg");
+      const path = join(dir, "t.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 150 })).isError).toBeFalsy();
       expect(
         (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 10, y: 10, width: 30, height: 30, fill: "red" } }] })).isError,
@@ -1057,9 +1057,9 @@ describe("chromium hardening and timed export", () => {
 
 describe("audit regressions", () => {
   test("cubic-bezier easing does not corrupt durationMs", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-bezier-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-bezier-"));
     try {
-      const path = join(dir, "b.pica.svg");
+      const path = join(dir, "b.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       expect(
         (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5 } }] })).isError,
@@ -1079,10 +1079,10 @@ describe("audit regressions", () => {
     }
   }, 60000);
 
-  test("pica_animate rejects CSS injection payloads", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-cssinj-"));
+  test("rekix_animate rejects CSS injection payloads", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-cssinj-"));
     try {
-      const path = join(dir, "i.pica.svg");
+      const path = join(dir, "i.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       expect(
         (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5 } }] })).isError,
@@ -1121,15 +1121,15 @@ describe("audit regressions", () => {
     }
   }, 60000);
 
-  test("pica_patch update rejects changing id on a regular shape", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-idmut-"));
+  test("rekix_patch update rejects changing id on a regular shape", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-idmut-"));
     try {
-      const path = join(dir, "m.pica.svg");
+      const path = join(dir, "m.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       expect(
         (await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 5, height: 5 } }] })).isError,
       ).toBeFalsy();
-      const res = await handlePatch({ path, ops: [{ op: "update", id: "r1", attrs: { id: "pica-meta" } }] });
+      const res = await handlePatch({ path, ops: [{ op: "update", id: "r1", attrs: { id: "rekix-meta" } }] });
       expect(res.isError).toBe(true);
       expect(textOf(res as never)).toMatch(/id/i);
       const rm2 = await handlePatch({ path, ops: [{ op: "update", id: "r1", attrs: { id: null } }] });
@@ -1140,9 +1140,9 @@ describe("audit regressions", () => {
   }, 60000);
 
   test("preview sends Content-Security-Policy headers", async () => {
-    const oldPort = process.env["PICA_PORT"];
-    process.env["PICA_PORT"] = "0";
-    setCurrentSvg("test.pica.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+    const oldPort = process.env["REKIX_PORT"];
+    process.env["REKIX_PORT"] = "0";
+    setCurrentSvg("test.rekix.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
     const srv = startPreviewServer();
     try {
       if (!srv) {
@@ -1167,8 +1167,8 @@ describe("audit regressions", () => {
       } catch {
         // ignore
       }
-      if (oldPort === undefined) delete process.env["PICA_PORT"];
-      else process.env["PICA_PORT"] = oldPort;
+      if (oldPort === undefined) delete process.env["REKIX_PORT"];
+      else process.env["REKIX_PORT"] = oldPort;
     }
   }, 60000);
 });
@@ -1177,37 +1177,37 @@ describe("canonical path handling", () => {
   test("resolves inside root, rejects outside, handles new files and symlinks", async () => {
     const { mkdtemp: mkd, rm: rmf, mkdir, symlink, writeFile } = await import("node:fs/promises");
     const { existsSync } = await import("node:fs");
-    const root = await mkd(join(tmpdir(), "pica-canon-"));
-    const old = process.env["PICA_ROOT"];
+    const root = await mkd(join(tmpdir(), "rekix-canon-"));
+    const old = process.env["REKIX_ROOT"];
     try {
-      process.env["PICA_ROOT"] = root;
+      process.env["REKIX_ROOT"] = root;
       // existing file inside passes
-      const inside = join(root, "a.pica.svg");
+      const inside = join(root, "a.rekix.svg");
       expect((await handleCreate({ path: inside, width: 100, height: 100 })).isError).toBeFalsy();
       // new nested file (ancestors missing) passes via walk-up
-      const nested = join(root, "sub", "dir", "new.pica.svg");
+      const nested = join(root, "sub", "dir", "new.rekix.svg");
       expect((await handleCreate({ path: nested, width: 10, height: 10 })).isError).toBeFalsy();
       expect(existsSync(nested)).toBe(true);
       // outside via .. is rejected
-      const outside = join(root, "..", `escape-${Date.now()}.pica.svg`);
+      const outside = join(root, "..", `escape-${Date.now()}.rekix.svg`);
       const rej = await handleCreate({ path: outside, width: 10, height: 10 });
       expect(rej.isError).toBe(true);
-      expect(textOf(rej as never)).toMatch(/escapes PICA_ROOT/i);
+      expect(textOf(rej as never)).toMatch(/escapes REKIX_ROOT/i);
       // symlink inside pointing outside is rejected after canonicalization
-      const realOutside = await mkd(join(tmpdir(), "pica-real-"));
+      const realOutside = await mkd(join(tmpdir(), "rekix-real-"));
       try {
         const linkPath = join(root, "linkdir");
         await symlink(realOutside, linkPath);
-        const viaLink = join(linkPath, "via.pica.svg");
+        const viaLink = join(linkPath, "via.rekix.svg");
         const rej2 = await handleCreate({ path: viaLink, width: 10, height: 10 });
         expect(rej2.isError).toBe(true);
-        expect(textOf(rej2 as never)).toMatch(/escapes PICA_ROOT/i);
+        expect(textOf(rej2 as never)).toMatch(/escapes REKIX_ROOT/i);
       } finally {
         await rmf(realOutside, { recursive: true, force: true });
       }
     } finally {
-      if (old === undefined) delete process.env["PICA_ROOT"];
-      else process.env["PICA_ROOT"] = old;
+      if (old === undefined) delete process.env["REKIX_ROOT"];
+      else process.env["REKIX_ROOT"] = old;
       await rmf(root, { recursive: true, force: true });
     }
   }, 60000);
@@ -1231,10 +1231,10 @@ describe("css normalization and keyframes", () => {
     expect(() => assertBalancedBraces("}{")).toThrow();
   });
 
-  test("pica_animate rejects encoded url and unbalanced braces", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-css-"));
+  test("rekix_animate rejects encoded url and unbalanced braces", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-css-"));
     try {
-      const path = join(dir, "c.pica.svg");
+      const path = join(dir, "c.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       expect(
         (
@@ -1281,10 +1281,10 @@ describe("css normalization and keyframes", () => {
     }
   }, 60000);
 
-  test("pica_patch add rejects style elements, setDefs rejects non-pica-anim style", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-style-"));
+  test("rekix_patch add rejects style elements, setDefs rejects non-rekix-anim style", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-style-"));
     try {
-      const path = join(dir, "s.pica.svg");
+      const path = join(dir, "s.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       const addStyle = await handlePatch({
         path,
@@ -1297,7 +1297,7 @@ describe("css normalization and keyframes", () => {
         ops: [{ op: "setDefs", defsSvg: `<style>.a{fill:red}</style>` }],
       });
       expect(defsStyle.isError).toBe(true);
-      expect(textOf(defsStyle as never)).toMatch(/pica-anim/i);
+      expect(textOf(defsStyle as never)).toMatch(/rekix-anim/i);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1332,10 +1332,10 @@ describe("data url allowlist", () => {
     expect(isAllowedRequestUrl("http://127.0.0.1:1/x.png")).toBe(false);
   });
 
-  test("pica_patch defs accept png data uri, reject svg data uri", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-data-"));
+  test("rekix_patch defs accept png data uri, reject svg data uri", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-data-"));
     try {
-      const path = join(dir, "d.pica.svg");
+      const path = join(dir, "d.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       const okDefs = await handlePatch({
         path,
@@ -1365,10 +1365,10 @@ describe("data url allowlist", () => {
 });
 
 describe("canvas configuration", () => {
-  test("pica_configure updates dims, background, fps and duration", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-cfg-"));
+  test("rekix_configure updates dims, background, fps and duration", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-cfg-"));
     try {
-      const path = join(dir, "c.pica.svg");
+      const path = join(dir, "c.rekix.svg");
       expect((await handleCreate({ path, width: 800, height: 600, durationMs: 2000 })).isError).toBeFalsy();
       expect(
         (
@@ -1419,13 +1419,13 @@ describe("canvas configuration", () => {
     }
   }, 60000);
 
-  test("pica_patch bg fill syncs metadata background", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-bgsync-"));
+  test("rekix_patch bg fill syncs metadata background", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-bgsync-"));
     try {
-      const path = join(dir, "b.pica.svg");
+      const path = join(dir, "b.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200, background: "#ffffff" })).isError).toBeFalsy();
       expect(
-        (await handlePatch({ path, ops: [{ op: "update", id: "pica-bg", attrs: { fill: "#aabbcc" } }] })).isError,
+        (await handlePatch({ path, ops: [{ op: "update", id: "rekix-bg", attrs: { fill: "#aabbcc" } }] })).isError,
       ).toBeFalsy();
       const read = await handleRead({ path, bboxMode: "fast" });
       const j = JSON.parse(textOf(read as never)) as { meta: { background: string } };
@@ -1439,22 +1439,22 @@ describe("canvas configuration", () => {
 
   test("background rejects empty and unsupported values", async () => {
     const { CreateSchema, ConfigureSchema } = await import("../src/tools.js");
-    expect(CreateSchema.safeParse({ path: "x.pica.svg", background: "" }).success).toBe(false);
-    expect(CreateSchema.safeParse({ path: "x.pica.svg", background: "   " }).success).toBe(false);
-    expect(ConfigureSchema.safeParse({ path: "x.pica.svg", background: "" }).success).toBe(false);
-    expect(ConfigureSchema.safeParse({ path: "x.pica.svg", background: "   " }).success).toBe(false);
-    const dir = await mkdtemp(join(tmpdir(), "pica-bgcheck-"));
+    expect(CreateSchema.safeParse({ path: "x.rekix.svg", background: "" }).success).toBe(false);
+    expect(CreateSchema.safeParse({ path: "x.rekix.svg", background: "   " }).success).toBe(false);
+    expect(ConfigureSchema.safeParse({ path: "x.rekix.svg", background: "" }).success).toBe(false);
+    expect(ConfigureSchema.safeParse({ path: "x.rekix.svg", background: "   " }).success).toBe(false);
+    const dir = await mkdtemp(join(tmpdir(), "rekix-bgcheck-"));
     try {
-      const emptyCreate = await handleCreate({ path: join(dir, "e.pica.svg"), background: "" });
+      const emptyCreate = await handleCreate({ path: join(dir, "e.rekix.svg"), background: "" });
       expect(emptyCreate.isError).toBe(true);
-      const blankCreate = await handleCreate({ path: join(dir, "w.pica.svg"), background: "   " });
+      const blankCreate = await handleCreate({ path: join(dir, "w.rekix.svg"), background: "   " });
       expect(blankCreate.isError).toBe(true);
       const unsafeCreate = await handleCreate({
-        path: join(dir, "u.pica.svg"),
+        path: join(dir, "u.rekix.svg"),
         background: "url(data:image/svg+xml;base64,PHN2Zz4=)",
       });
       expect(unsafeCreate.isError).toBe(true);
-      const okPath = join(dir, "ok.pica.svg");
+      const okPath = join(dir, "ok.rekix.svg");
       expect((await handleCreate({ path: okPath, background: "#ffffff" })).isError).toBeFalsy();
       expect((await handleConfigure({ path: okPath, background: "" })).isError).toBe(true);
       expect((await handleConfigure({ path: okPath, background: "   " })).isError).toBe(true);
@@ -1466,9 +1466,9 @@ describe("canvas configuration", () => {
 
 describe("geometry and render polish", () => {
   test("arc bboxes keep radius bounds on flat chords", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-arc-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-arc-"));
     try {
-      const path = join(dir, "arc.pica.svg");
+      const path = join(dir, "arc.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       expect(
         (
@@ -1502,7 +1502,7 @@ describe("geometry and render polish", () => {
     const svg =
       `<svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">` +
       `<rect width="200" height="100" fill="#111113"/>` +
-      `<svg:text x="100" y="65" font-size="40" text-anchor="middle" fill="#f5f5f0" font-family="Inter, system-ui, sans-serif">pica</svg:text>` +
+      `<svg:text x="100" y="65" font-size="40" text-anchor="middle" fill="#f5f5f0" font-family="Inter, system-ui, sans-serif">rekix</svg:text>` +
       `</svg>`;
     const { pixels, width, height } = renderPixels(svg, 1);
     expect(width).toBe(200);
@@ -1520,9 +1520,9 @@ describe("geometry and render polish", () => {
       console.error("skip single-pass test: chromium missing");
       return;
     }
-    const dir = await mkdtemp(join(tmpdir(), "pica-single-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-single-"));
     try {
-      const path = join(dir, "s.pica.svg");
+      const path = join(dir, "s.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 150 })).isError).toBeFalsy();
       expect(
         (
@@ -1543,7 +1543,7 @@ describe("geometry and render polish", () => {
         ).isError,
       ).toBeFalsy();
       const raw = await Bun.file(path).text();
-      const { stripDebugOverlay } = await import("../src/pica-file.js");
+      const { stripDebugOverlay } = await import("../src/rekix-file.js");
       const clean = stripDebugOverlay(raw);
       const png = await screenshotInspectSinglePass(clean, 200, 150, 500, 1, true, true);
       expect(png.length).toBeGreaterThan(500);
@@ -1563,9 +1563,9 @@ describe("comment and data url edge cases", () => {
     expect(() => assertBalancedBraces("0%{opacity:0} /* unclosed")).toThrow(/unclosed comment/i);
     expect(() => assertBalancedBraces("0%{opacity:0} */")).toThrow(/unclosed comment/i);
     expect(() => assertBalancedBraces("0%{opacity:0}/* ok */100%{opacity:1}")).not.toThrow();
-    const dir = await mkdtemp(join(tmpdir(), "pica-comment-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-comment-"));
     try {
-      const path = join(dir, "c.pica.svg");
+      const path = join(dir, "c.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       expect(
         (
@@ -1589,9 +1589,9 @@ describe("comment and data url edge cases", () => {
   }, 60000);
 
   test("url wrapped svg data uri is rejected in attributes", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-urldata-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-urldata-"));
     try {
-      const path = join(dir, "u.pica.svg");
+      const path = join(dir, "u.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       const bad = await handlePatch({
         path,
@@ -1637,20 +1637,20 @@ describe("comment and data url edge cases", () => {
 
   test("dangling symlink under root is resolved and rejected when outside", async () => {
     const { symlink } = await import("node:fs/promises");
-    const root = await mkdtemp(join(tmpdir(), "pica-dangle-"));
-    const old = process.env["PICA_ROOT"];
+    const root = await mkdtemp(join(tmpdir(), "rekix-dangle-"));
+    const old = process.env["REKIX_ROOT"];
     try {
-      process.env["PICA_ROOT"] = root;
-      const missingTarget = join(tmpdir(), `pica-missing-${Date.now()}`);
+      process.env["REKIX_ROOT"] = root;
+      const missingTarget = join(tmpdir(), `rekix-missing-${Date.now()}`);
       const linkPath = join(root, "dangling");
       await symlink(missingTarget, linkPath);
-      const via = join(linkPath, "inner.pica.svg");
+      const via = join(linkPath, "inner.rekix.svg");
       const res = await handleCreate({ path: via, width: 10, height: 10 });
       expect(res.isError).toBe(true);
-      expect(textOf(res as never)).toMatch(/escapes PICA_ROOT/i);
+      expect(textOf(res as never)).toMatch(/escapes REKIX_ROOT/i);
     } finally {
-      if (old === undefined) delete process.env["PICA_ROOT"];
-      else process.env["PICA_ROOT"] = old;
+      if (old === undefined) delete process.env["REKIX_ROOT"];
+      else process.env["REKIX_ROOT"] = old;
       await rm(root, { recursive: true, force: true });
     }
   }, 60000);
@@ -1658,16 +1658,16 @@ describe("comment and data url edge cases", () => {
 
 describe("input handling and bounds", () => {
   test("hand-edited markup is rejected on read, inspect, and export", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-markup-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-markup-"));
     try {
-      const base = join(dir, "base.pica.svg");
+      const base = join(dir, "base.rekix.svg");
       expect((await handleCreate({ path: base, width: 200, height: 150 })).isError).toBeFalsy();
       const raw = await Bun.file(base).text();
       const withForeign = raw.replace("</g>", `<foreignObject width="10" height="10"><div>hi</div></foreignObject></g>`);
-      const foreignPath = join(dir, "foreign.pica.svg");
+      const foreignPath = join(dir, "foreign.rekix.svg");
       await Bun.write(foreignPath, withForeign);
-      const withHandler = raw.replace('id="pica-root"', 'id="pica-root" onload="doThing()"');
-      const handlerPath = join(dir, "handler.pica.svg");
+      const withHandler = raw.replace('id="rekix-root"', 'id="rekix-root" onload="doThing()"');
+      const handlerPath = join(dir, "handler.rekix.svg");
       await Bun.write(handlerPath, withHandler);
       for (const p of [foreignPath, handlerPath]) {
         if (findChromeBinary()) {
@@ -1687,7 +1687,7 @@ describe("input handling and bounds", () => {
   }, 120000);
 
   test("attribute references allow local values and reject external ones", async () => {
-    const { assertSafeAttrValue, isSafeDataUrl } = await import("../src/pica-file.js");
+    const { assertSafeAttrValue, isSafeDataUrl } = await import("../src/rekix-file.js");
     expect(() => assertSafeAttrValue("xmlns", "http://www.w3.org/2000/svg")).not.toThrow();
     expect(() => assertSafeAttrValue("xmlns:xlink", "http://www.w3.org/1999/xlink")).not.toThrow();
     expect(() => assertSafeAttrValue("fill", "url(#g1)")).not.toThrow();
@@ -1698,9 +1698,9 @@ describe("input handling and bounds", () => {
     expect(() => assertSafeAttrValue("href", "https://example.com/x.svg")).toThrow();
     expect(() => assertSafeAttrValue("fill", "url(https://example.com/x.png)")).toThrow();
     expect(() => assertSafeAttrValue("fill", "url(data:image/pngevil,abcd)")).toThrow();
-    const dir = await mkdtemp(join(tmpdir(), "pica-attr-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-attr-"));
     try {
-      const path = join(dir, "a.pica.svg");
+      const path = join(dir, "a.rekix.svg");
       expect((await handleCreate({ path, width: 120, height: 120 })).isError).toBeFalsy();
       const ext = await handlePatch({
         path,
@@ -1727,17 +1727,17 @@ describe("input handling and bounds", () => {
   });
 
   test("out-of-range canvas values are rejected", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-bounds-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-bounds-"));
     try {
-      const path = join(dir, "b.pica.svg");
+      const path = join(dir, "b.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 200 })).isError).toBeFalsy();
       const raw = await Bun.file(path).text();
       const wide = raw.replace('width="200"', 'width="9000"');
-      const widePath = join(dir, "wide.pica.svg");
+      const widePath = join(dir, "wide.rekix.svg");
       await Bun.write(widePath, wide);
       expect((await handleInspect({ path: widePath })).isError).toBe(true);
       expect(textOf((await handleInspect({ path: widePath })) as never)).toMatch(/out of range/i);
-      const overPath = join(dir, "over.pica.svg");
+      const overPath = join(dir, "over.rekix.svg");
       expect((await handleCreate({ path: overPath, width: 200, height: 200 })).isError).toBeFalsy();
       expect((await handleConfigure({ path: overPath, durationMs: 700000 })).isError).toBeFalsy();
       expect((await handleExport({ path: overPath, format: "png", outPath: join(dir, "o.png") })).isError).toBe(true);
@@ -1761,18 +1761,18 @@ describe("input handling and bounds", () => {
   }, 120000);
 
   test("reserved overlay id is not available for patch operations", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-overlayid-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-overlayid-"));
     try {
-      const path = join(dir, "o.pica.svg");
+      const path = join(dir, "o.rekix.svg");
       expect((await handleCreate({ path, width: 120, height: 120 })).isError).toBeFalsy();
       expect(
-        (await handlePatch({ path, ops: [{ op: "add", id: "pica-debug-overlay", tag: "rect", attrs: { x: 0, y: 0, width: 2, height: 2 } }] })).isError,
+        (await handlePatch({ path, ops: [{ op: "add", id: "rekix-debug-overlay", tag: "rect", attrs: { x: 0, y: 0, width: 2, height: 2 } }] })).isError,
       ).toBe(true);
       expect(
-        (await handlePatch({ path, ops: [{ op: "update", id: "pica-debug-overlay", attrs: { fill: "red" } }] })).isError,
+        (await handlePatch({ path, ops: [{ op: "update", id: "rekix-debug-overlay", attrs: { fill: "red" } }] })).isError,
       ).toBe(true);
-      expect((await handlePatch({ path, ops: [{ op: "remove", id: "pica-debug-overlay" }] })).isError).toBe(true);
-      expect((await handlePatch({ path, ops: [{ op: "reorder", id: "pica-debug-overlay", newIndex: 0 }] })).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "remove", id: "rekix-debug-overlay" }] })).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "reorder", id: "rekix-debug-overlay", newIndex: 0 }] })).isError).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1788,9 +1788,9 @@ describe("input handling and bounds", () => {
 
 describe("v0.1.3 reliability", () => {
   test("animation names with time substrings keep duration", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-aniname-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-aniname-"));
     try {
-      const path = join(dir, "a.pica.svg");
+      const path = join(dir, "a.rekix.svg");
       expect((await handleCreate({ path, width: 200, height: 120, durationMs: 500 })).isError).toBeFalsy();
       expect((await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 10, y: 10, width: 20, height: 20 } }] })).isError).toBeFalsy();
       const a1 = await handleAnimate({ path, name: "fade2s", keyframes: "0%{opacity:0}100%{opacity:1}", animations: [{ id: "r1", durationMs: 3000 }] });
@@ -1805,11 +1805,11 @@ describe("v0.1.3 reliability", () => {
   }, 60000);
 
   test("animate rejects debug overlay target", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "pica-overlayanim-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-overlayanim-"));
     try {
-      const path = join(dir, "o.pica.svg");
+      const path = join(dir, "o.rekix.svg");
       expect((await handleCreate({ path, width: 120, height: 120 })).isError).toBeFalsy();
-      const res = await handleAnimate({ path, name: "fadeUp", keyframes: "0%{opacity:0}100%{opacity:1}", animations: [{ id: "pica-debug-overlay", durationMs: 500 }] });
+      const res = await handleAnimate({ path, name: "fadeUp", keyframes: "0%{opacity:0}100%{opacity:1}", animations: [{ id: "rekix-debug-overlay", durationMs: 500 }] });
       expect(res.isError).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -1827,7 +1827,7 @@ describe("v0.1.3 reliability", () => {
   });
 
   test("file url rejected while normal style allowed", async () => {
-    const { assertSafeAttrValue } = await import("../src/pica-file.js");
+    const { assertSafeAttrValue } = await import("../src/rekix-file.js");
     expect(() => assertSafeAttrValue("href", "file:///etc/passwd")).toThrow();
     expect(() => assertSafeAttrValue("href", "ws://evil/x")).toThrow();
     expect(() => assertSafeAttrValue("href", "ftp://evil/x")).toThrow();
@@ -1838,7 +1838,7 @@ describe("v0.1.3 reliability", () => {
   });
 
   test("bare ampersand rejected while entities allowed", async () => {
-    const { assertWellFormedXml } = await import("../src/pica-file.js");
+    const { assertWellFormedXml } = await import("../src/rekix-file.js");
     expect(() => assertWellFormedXml('<svg xmlns="http://www.w3.org/2000/svg"><text>A & B</text></svg>')).toThrow();
     expect(() => assertWellFormedXml('<svg xmlns="http://www.w3.org/2000/svg"><text>A &amp; B</text></svg>')).not.toThrow();
     expect(() => assertWellFormedXml('<svg xmlns="http://www.w3.org/2000/svg"><text>A &#38; B</text></svg>')).not.toThrow();
@@ -1875,9 +1875,9 @@ describe("v0.1.3 reliability", () => {
       console.error("skip 1px mp4: chromium or ffmpeg missing");
       return;
     }
-    const dir = await mkdtemp(join(tmpdir(), "pica-1px-"));
+    const dir = await mkdtemp(join(tmpdir(), "rekix-1px-"));
     try {
-      const path = join(dir, "tiny.pica.svg");
+      const path = join(dir, "tiny.rekix.svg");
       expect((await handleCreate({ path, width: 1, height: 8, durationMs: 500 })).isError).toBeFalsy();
       expect((await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 1, height: 8, fill: "red" } }] })).isError).toBeFalsy();
       const out = join(dir, "tiny.mp4");
