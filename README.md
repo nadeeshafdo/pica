@@ -59,7 +59,7 @@ bun install
 Or run without cloning:
 
 ```bash
-bunx rekix
+bunx rekix-mcp
 ```
 
 ### Add to OpenCode
@@ -67,7 +67,7 @@ bunx rekix
 OpenCode V2 CLI (global):
 
 ```bash
-opencode mcp add rekix --global -- bunx rekix
+opencode mcp add rekix --global -- bunx rekix-mcp
 ```
 
 Or add `rekix` to `~/.config/opencode/opencode.json`. With a local clone:
@@ -94,7 +94,7 @@ Or without cloning:
     "servers": {
       "rekix": {
         "type": "local",
-        "command": ["bunx", "rekix"],
+        "command": ["bunx", "rekix-mcp"],
         "environment": {}
       }
     }
@@ -113,7 +113,7 @@ claude mcp add rekix -- bun /absolute/path/to/rekix/src/index.ts
 Or without cloning:
 
 ```bash
-claude mcp add rekix -- bunx rekix
+claude mcp add rekix -- bunx rekix-mcp
 ```
 
 ### Test with MCP Inspector
