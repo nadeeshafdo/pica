@@ -46,12 +46,12 @@ export async function notifyPreview(path: string): Promise<void> {
     const text = await Bun.file(path).text();
     setCurrentSvg(path, stripOverlaySafe(text));
   } catch (e) {
-    console.error(`[pica] preview notify failed for ${path}: ${String(e)}`);
+    console.error(`[rekix] preview notify failed for ${path}: ${String(e)}`);
   }
 }
 
 function stripOverlaySafe(svg: string): string {
-  return svg.replace(/<g\s[^>]*id=["']pica-debug-overlay["'][\s\S]*?<\/g\s*>/gi, "");
+  return svg.replace(/<g\s[^>]*id=["']rekix-debug-overlay["'][\s\S]*?<\/g\s*>/gi, "");
 }
 
 async function loadViewerHtml(): Promise<string> {
@@ -68,7 +68,7 @@ async function loadViewerHtml(): Promise<string> {
       continue;
     }
   }
-  return "<!doctype html><html><body><p>pica preview: viewer.html missing</p></body></html>";
+  return "<!doctype html><html><body><p>rekix preview: viewer.html missing</p></body></html>";
 }
 
 function isAllowedOrigin(origin: string | null, actualPort: number): boolean {
@@ -78,7 +78,7 @@ function isAllowedOrigin(origin: string | null, actualPort: number): boolean {
 }
 
 export function startPreviewServer(): null | ReturnType<typeof Bun.serve> {
-  const portRaw = process.env["PICA_PORT"] ?? "4173";
+  const portRaw = process.env["REKIX_PORT"] ?? "4173";
   const port = Number.parseInt(portRaw, 10);
   const safePort = Number.isFinite(port) ? port : 4173;
   const app = new Hono();
@@ -97,9 +97,9 @@ export function startPreviewServer(): null | ReturnType<typeof Bun.serve> {
       "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox",
     );
     if (!lastSvgText) {
-      return c.text("No .pica.svg written yet in this session.", 404);
+      return c.text("No .rekix.svg written yet in this session.", 404);
     }
-    c.header("X-Pica-Path", lastSvgPath ?? "");
+    c.header("X-Rekix-Path", lastSvgPath ?? "");
     c.header("Cache-Control", "no-store");
     return c.text(lastSvgText, 200, { "Content-Type": "image/svg+xml" });
   });
@@ -144,16 +144,16 @@ export function startPreviewServer(): null | ReturnType<typeof Bun.serve> {
 
   try {
     const server = serveWith(safePort);
-    console.error(`[pica] preview at http://127.0.0.1:${server.port}/`);
+    console.error(`[rekix] preview at http://127.0.0.1:${server.port}/`);
     return trackServer(server);
   } catch (e) {
-    console.error(`[pica] preview port ${safePort} busy, trying ephemeral port: ${String(e)}`);
+    console.error(`[rekix] preview port ${safePort} busy, trying ephemeral port: ${String(e)}`);
     try {
       const fallback = serveWith(0);
-      console.error(`[pica] preview at http://127.0.0.1:${fallback.port}/`);
+      console.error(`[rekix] preview at http://127.0.0.1:${fallback.port}/`);
       return trackServer(fallback);
     } catch (e2) {
-      console.error(`[pica] preview server failed to start: ${String(e2)}`);
+      console.error(`[rekix] preview server failed to start: ${String(e2)}`);
       return null;
     }
   }

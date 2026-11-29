@@ -1,26 +1,26 @@
-# pica
+# rekix
 
 Headless-first 2D vector design and animation MCP server for local coding agents.
 
-`pica` gives AI coding agents (OpenCode, Claude Code, Cursor, and any MCP client) a lightweight, local blackboard to create, inspect, animate, and export 2D graphics without paid cloud APIs, rate limits, or heavy GUI suites.
+`rekix` gives AI coding agents (OpenCode, Claude Code, Cursor, and any MCP client) a lightweight, local blackboard to create, inspect, animate, and export 2D graphics without paid cloud APIs, rate limits, or heavy GUI suites.
 
-Every canvas is a standard, standalone `.pica.svg` file. Agents mutate it cleanly by element `#id`, verify layouts visually through PNG snapshots with optional coordinate grids and bounding-box labels, and export to static or animated formats locally.
+Every canvas is a standard, standalone `.rekix.svg` file. Agents mutate it cleanly by element `#id`, verify layouts visually through PNG snapshots with optional coordinate grids and bounding-box labels, and export to static or animated formats locally.
 
 ## Demo
 
-![pica demo](https://raw.githubusercontent.com/nadeeshafdo/pica/main/assets/demo.webp)
+![rekix demo](https://raw.githubusercontent.com/nadeeshafdo/rekix/main/assets/demo.webp)
 
-Opening hook from the pica launch ad, a 64 second spot authored as `.pica.svg` and exported with `pica_export`.
+Opening hook from the rekix launch ad, a 64 second spot authored as `.rekix.svg` and exported with `rekix_export`.
 
-## Why pica
+## Why rekix
 
-| Capability | pica | Cloud Design MCPs | Whiteboard MCPs | Video-in-React Frameworks |
+| Capability | rekix | Cloud Design MCPs | Whiteboard MCPs | Video-in-React Frameworks |
 | :--- | :--- | :--- | :--- | :--- |
 | Cost and rate limits | Free, local, unlimited | Paid plans, rate limited | Free | Free |
 | Runtime dependencies | 5 packages (Bun only) | Cloud account required | Moderate | Heavy (`node_modules` bloat) |
 | Precision 2D vectors | Native SVG + `<defs>` | Yes | Rough diagrams only | DOM/Canvas |
 | Keyframe animations | CSS `@keyframes` + WAAPI | Limited | No | Code-heavy |
-| Vision feedback loop | Built-in `pica_inspect` with grid and `#id` overlay | Limited | No | Manual |
+| Vision feedback loop | Built-in `rekix_inspect` with grid and `#id` overlay | Limited | No | Manual |
 | Exports | SVG, PNG, JPG, WebP, animated WebP, MP4 | Cloud exports | PNG/SVG | MP4/WebM |
 
 ## Architecture
@@ -29,8 +29,8 @@ Opening hook from the pica launch ad, a 64 second spot authored as `.pica.svg` a
 Coding Agent (OpenCode / Claude Code / MCP Client)
         │  JSON-RPC over stdio (MCP SDK v2)
         ▼
-  pica MCP Server (Bun + TypeScript)
-        ├── File Engine (.pica.svg atomic read/patch/animate + fast bbox math)
+  rekix MCP Server (Bun + TypeScript)
+        ├── File Engine (.rekix.svg atomic read/patch/animate + fast bbox math)
         ├── Static Renderer (@resvg/resvg-js for fast PNG snapshots & exports)
         ├── Media Engine (lazy system Chromium CDP + ffmpeg stdin pipes)
         └── Live Preview (optional Hono HTTP + WebSocket viewer on :4173)
@@ -43,7 +43,7 @@ Coding Agent (OpenCode / Claude Code / MCP Client)
 ## Prerequisites
 
 - [Bun](https://bun.sh/) (v1.2+)
-- **Optional:** System `chromium` (or `google-chrome`) in `PATH` for `bboxMode: "exact"`, animated `pica_inspect`, and MP4 / animated WebP export.
+- **Optional:** System `chromium` (or `google-chrome`) in `PATH` for `bboxMode: "exact"`, animated `rekix_inspect`, and MP4 / animated WebP export.
 - **Optional:** System `ffmpeg` in `PATH` for JPG, WebP, and MP4 export.
 
 If `chromium` or `ffmpeg` is missing, static SVG and PNG workflows still work and media-dependent tools return actionable error messages.
@@ -51,15 +51,15 @@ If `chromium` or `ffmpeg` is missing, static SVG and PNG workflows still work an
 ## Quick Start
 
 ```bash
-git clone https://github.com/nadeeshafdo/pica.git
-cd pica
+git clone https://github.com/nadeeshafdo/rekix.git
+cd rekix
 bun install
 ```
 
 Or run without cloning:
 
 ```bash
-bunx pica-mcp
+bunx rekix
 ```
 
 ### Add to OpenCode
@@ -67,18 +67,18 @@ bunx pica-mcp
 OpenCode V2 CLI (global):
 
 ```bash
-opencode mcp add pica --global -- bunx pica-mcp
+opencode mcp add rekix --global -- bunx rekix
 ```
 
-Or add `pica` to `~/.config/opencode/opencode.json`. With a local clone:
+Or add `rekix` to `~/.config/opencode/opencode.json`. With a local clone:
 
 ```json
 {
   "mcp": {
     "servers": {
-      "pica": {
+      "rekix": {
         "type": "local",
-        "command": ["bun", "/absolute/path/to/pica/src/index.ts"],
+        "command": ["bun", "/absolute/path/to/rekix/src/index.ts"],
         "environment": {}
       }
     }
@@ -92,9 +92,9 @@ Or without cloning:
 {
   "mcp": {
     "servers": {
-      "pica": {
+      "rekix": {
         "type": "local",
-        "command": ["bunx", "pica-mcp"],
+        "command": ["bunx", "rekix"],
         "environment": {}
       }
     }
@@ -107,13 +107,13 @@ Or without cloning:
 With a local clone:
 
 ```bash
-claude mcp add pica -- bun /absolute/path/to/pica/src/index.ts
+claude mcp add rekix -- bun /absolute/path/to/rekix/src/index.ts
 ```
 
 Or without cloning:
 
 ```bash
-claude mcp add pica -- bunx pica-mcp
+claude mcp add rekix -- bunx rekix
 ```
 
 ### Test with MCP Inspector
@@ -126,34 +126,34 @@ bunx @modelcontextprotocol/inspector bun src/index.ts
 
 Open `http://127.0.0.1:4173` in your browser to watch live updates, then ask your agent:
 
-> Design an animated minimalist logo reveal for pica in 1280x720, inspect it at 0ms and 1200ms with the debug grid on, and export it as an MP4.
+> Design an animated minimalist logo reveal for rekix in 1280x720, inspect it at 0ms and 1200ms with the debug grid on, and export it as an MP4.
 
 ## MCP Tools
 
-`pica_create`, `pica_read`, `pica_patch`, `pica_animate`, and `pica_configure` responses include `previewUrl` (for example `http://127.0.0.1:4173/`) whenever the local preview server is running, including ephemeral fallback ports. Open the URL in a browser for live reload.
+`rekix_create`, `rekix_read`, `rekix_patch`, `rekix_animate`, and `rekix_configure` responses include `previewUrl` (for example `http://127.0.0.1:4173/`) whenever the local preview server is running, including ephemeral fallback ports. Open the URL in a browser for live reload.
 
-### `pica_create`
-Initializes a `.pica.svg` canvas and broadcasts it to live preview clients. Response includes `previewUrl` when preview is active.
+### `rekix_create`
+Initializes a `.rekix.svg` canvas and broadcasts it to live preview clients. Response includes `previewUrl` when preview is active.
 
-- `path` (string, required): Output `.pica.svg` file path.
+- `path` (string, required): Output `.rekix.svg` file path.
 - `width` (int, default `800`, max `8192`): Canvas width in pixels.
 - `height` (int, default `600`, max `8192`): Canvas height in pixels.
 - `background` (string, default `"#ffffff"`): Canvas background CSS color. Empty values are rejected.
 - `fps` (number, default `30`, max `120`): Default frames per second for animated exports.
 - `durationMs` (int, default `2000`, max `600000`): Timeline duration in milliseconds.
 
-### `pica_read`
-Parses a `.pica.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`. Response includes `previewUrl` when preview is active.
+### `rekix_read`
+Parses a `.rekix.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`. Response includes `previewUrl` when preview is active.
 
-- `path` (string, required): Input `.pica.svg` file path.
+- `path` (string, required): Input `.rekix.svg` file path.
 - `bboxMode` (`"fast" | "exact"`, default `"fast"`): `"fast"` computes geometry bboxes locally (shapes, full SVG path commands, group unions, `text-anchor` alignment); `"exact"` queries Chromium `getBBox()`.
 - `tree` (boolean, default `false`): Include nested node hierarchy alongside the flat list.
 - `includeRaw` (boolean, default `false`): Include raw SVG XML in the response.
 
-### `pica_patch`
+### `rekix_patch`
 Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` event handlers, `javascript:` URLs, invalid XML, and cyclic group reorders. Response includes `previewUrl` when preview is active.
 
-- `path` (string, required): Target `.pica.svg` file path.
+- `path` (string, required): Target `.rekix.svg` file path.
 - `ops` (array, min 1, required): Operations applied in order:
   - `add`: `{ op: "add", id, tag, attrs?, textContent?, parentId?, position? }`
   - `update`: `{ op: "update", id, attrs?, textContent? }` (pass `null` as an attribute value to remove it)
@@ -161,39 +161,39 @@ Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` 
   - `reorder`: `{ op: "reorder", id, parentId?, newIndex?, beforeId? }`
   - `setDefs`: `{ op: "setDefs", defsSvg }`
 
-### `pica_animate`
-Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style id="pica-anim">`. Automatically emits `transform-box: fill-box` and `transform-origin` so rotations and scales anchor to the element instead of `(0, 0)`, and recalculates metadata `durationMs` from finite animations plus `baseDurationMs`. Animations with `iterations: "infinite"` do not stretch `durationMs`. Multiple animations stack as comma-separated `animation:` entries per `#id`; re-applying the same `@keyframes` name updates only that entry, and removing a name strips only its entry. Response includes `previewUrl` when preview is active.
+### `rekix_animate`
+Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style id="rekix-anim">`. Automatically emits `transform-box: fill-box` and `transform-origin` so rotations and scales anchor to the element instead of `(0, 0)`, and recalculates metadata `durationMs` from finite animations plus `baseDurationMs`. Animations with `iterations: "infinite"` do not stretch `durationMs`. Multiple animations stack as comma-separated `animation:` entries per `#id`; re-applying the same `@keyframes` name updates only that entry, and removing a name strips only its entry. Response includes `previewUrl` when preview is active.
 
-- `path` (string, required): Target `.pica.svg` file path.
+- `path` (string, required): Target `.rekix.svg` file path.
 - `name` (string, required): Keyframes identifier (e.g. `fadeUp`, `spin`).
 - `keyframes` (string, optional): CSS keyframe body (e.g. `"0%{opacity:0}100%{opacity:1}"`). Required when creating a new animation.
 - `animations` (array, optional): Target bindings `{ id, durationMs?, delayMs?, easing?, iterations?, direction?, fill?, transformOrigin? }`.
 - `remove` (boolean, default `false`): Delete the `@keyframes` block and surgically remove only matching entries from comma-separated `animation:` declarations.
 
-### `pica_configure`
-Updates canvas-level properties on an existing `.pica.svg` file and notifies live preview clients. Response includes `previewUrl` when preview is active.
+### `rekix_configure`
+Updates canvas-level properties on an existing `.rekix.svg` file and notifies live preview clients. Response includes `previewUrl` when preview is active.
 
-- `path` (string, required): Target `.pica.svg` file path.
+- `path` (string, required): Target `.rekix.svg` file path.
 - `width` (int, optional): Canvas width in pixels.
 - `height` (int, optional): Canvas height in pixels.
-- `background` (string, optional): Canvas background CSS color (syncs `#pica-bg` and `#pica-meta`).
+- `background` (string, optional): Canvas background CSS color (syncs `#rekix-bg` and `#rekix-meta`).
 - `fps` (number, optional): Frames per second for animated exports.
 - `durationMs` (int, optional): Timeline duration in milliseconds. Sets `baseDurationMs` and recalculates `durationMs`.
 
-### `pica_inspect`
+### `rekix_inspect`
 Renders a PNG preview and returns an MCP image block plus a short text summary for visual verification.
 
-- `path` (string, required): Input `.pica.svg` file path.
+- `path` (string, required): Input `.rekix.svg` file path.
 - `timeMs` (number, default `0`): Timestamp in milliseconds. Static designs at `timeMs = 0` render via `resvg`. Animated designs (and any `timeMs > 0`) render via headless Chromium CDP when available, falling back to static `resvg` at `timeMs = 0` if Chromium is absent.
 - `showGrid` (boolean, default `false`): Overlay a temporary 100px coordinate grid (never saved to disk).
 - `showIds` (boolean, default `false`): Overlay temporary `#id` bounding boxes and labels (never saved to disk).
 - `scale` (number, default `1`, max `4`): Render scale factor.
 - `maxWidth` (int, default `1024`, max `8192`): Caps output PNG width so large canvases do not flood agent context windows.
 
-### `pica_export`
+### `rekix_export`
 Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding.
 
-- `path` (string, required): Input `.pica.svg` file path.
+- `path` (string, required): Input `.rekix.svg` file path.
 - `format` (`"svg" | "png" | "jpg" | "jpeg" | "webp" | "mp4"`, required): Output format.
 - `outPath` (string, required): Destination file path (parent directories are created automatically). Rejects `ffmpeg` flag-like (`-...`) and protocol (`://`) paths.
 - `scale` (number, default `1`, max `4`): Output scale multiplier.
@@ -202,38 +202,38 @@ Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does 
 - `animated` (boolean, default `false`): Set `true` for animated WebP; MP4 is always animated.
 - `timeMs` (number, default `0`): Static frame timestamp in ms. When `> 0` requires Chromium; animated docs use Chromium at `timeMs` for accurate state even at `0`. Falls back to `resvg` for static docs at `0`.
 
-## File Format (`.pica.svg`)
+## File Format (`.rekix.svg`)
 
 Every file is valid standalone SVG with five reserved skeleton elements:
 
 ```xml
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
-  <metadata id="pica-meta">{"version":1,"fps":30,"durationMs":2000,"background":"#ffffff"}</metadata>
-  <defs id="pica-defs"></defs>
-  <style id="pica-anim"></style>
-  <rect id="pica-bg" width="100%" height="100%" fill="#ffffff"/>
-  <g id="pica-root"></g>
+  <metadata id="rekix-meta">{"version":1,"fps":30,"durationMs":2000,"background":"#ffffff"}</metadata>
+  <defs id="rekix-defs"></defs>
+  <style id="rekix-anim"></style>
+  <rect id="rekix-bg" width="100%" height="100%" fill="#ffffff"/>
+  <g id="rekix-root"></g>
 </svg>
 ```
 
-All disk writes are atomic (`.tmp` write followed by rename). Because the source of truth is plain SVG and CSS, any browser, vector editor, or git diff tool works with it natively. Set `PICA_ROOT` to sandbox all file access to one directory tree.
+All disk writes are atomic (`.tmp` write followed by rename). Because the source of truth is plain SVG and CSS, any browser, vector editor, or git diff tool works with it natively. Set `REKIX_ROOT` to sandbox all file access to one directory tree.
 
 ## Live Preview
 
-When the MCP server starts, it opens an optional local preview server at `http://127.0.0.1:4173` (port failures log to `stderr` and never crash the MCP transport). If `PICA_PORT` is busy, it automatically falls back to an OS-assigned ephemeral port on `127.0.0.1` and logs the actual URL.
+When the MCP server starts, it opens an optional local preview server at `http://127.0.0.1:4173` (port failures log to `stderr` and never crash the MCP transport). If `REKIX_PORT` is busy, it automatically falls back to an OS-assigned ephemeral port on `127.0.0.1` and logs the actual URL.
 
 - Checkerboard artboard with wheel zoom, drag pan, and fit-to-screen.
-- Live WebSocket reload on every `pica_create`, `pica_patch`, `pica_animate`, and `pica_configure` while preserving your current zoom and pan across patches. `/ws` upgrades require same-origin (`127.0.0.1` / `localhost`) or missing `Origin`.
+- Live WebSocket reload on every `rekix_create`, `rekix_patch`, `rekix_animate`, and `rekix_configure` while preserving your current zoom and pan across patches. `/ws` upgrades require same-origin (`127.0.0.1` / `localhost`) or missing `Origin`.
 - Bottom timeline scrubber (Play/Pause + time slider) synced with `document.getAnimations()`.
 
 ## Environment Variables
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PICA_PORT` | `4173` | Port for the local Hono live preview server (`127.0.0.1`). Falls back to ephemeral `0` when busy. |
-| `PICA_ROOT` | Unset | When set, all `path` / `outPath` inputs must resolve inside this directory tree. |
+| `REKIX_PORT` | `4173` | Port for the local Hono live preview server (`127.0.0.1`). Falls back to ephemeral `0` when busy. |
+| `REKIX_ROOT` | Unset | When set, all `path` / `outPath` inputs must resolve inside this directory tree. |
 | `CHROME_PATH` / `CHROMIUM_PATH` | Auto-detected | Explicit path to a Chromium or Google Chrome executable. |
-| `PICA_CHROME_NO_SANDBOX` | Unset | Set to `1` to launch Chromium with `--no-sandbox`. By default the sandbox is kept and only retried without it when the first launch does not start. |
+| `REKIX_CHROME_NO_SANDBOX` | Unset | Set to `1` to launch Chromium with `--no-sandbox`. By default the sandbox is kept and only retried without it when the first launch does not start. |
 
 ## Development
 

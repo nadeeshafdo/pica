@@ -1,6 +1,6 @@
 import { dirname, isAbsolute, resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
-import { atomicWriteFile, resolveSafePath, stripDebugOverlay } from "./pica-file.js";
+import { atomicWriteFile, resolveSafePath, stripDebugOverlay } from "./rekix-file.js";
 import { renderPngBuffer } from "./render.js";
 import { captureFrames, screenshotAtTime } from "./chromium.js";
 

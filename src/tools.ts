@@ -8,8 +8,8 @@ import {
   assertSafeSvgTree,
   assertWellFormedXml,
   atomicWriteFile,
-  buildPicaSvg,
-  ensurePicaSkeleton,
+  buildRekixSvg,
+  ensureRekixSkeleton,
   getElById,
   isForbiddenTag,
   loadXmlDoc,
@@ -18,12 +18,12 @@ import {
   parseAnimationsList,
   parseDims,
   parseMeta,
-  parsePica,
+  parseRekix,
   resolveSafePath,
   serializeDoc,
   stripDebugOverlay,
   type Bbox,
-} from "./pica-file.js";
+} from "./rekix-file.js";
 import { renderPngBuffer } from "./render.js";
 import {
   captureFrames,
@@ -48,7 +48,7 @@ import { getPreviewUrl, setCurrentSvg } from "./preview.js";
 // ---------- Zod schemas ----------
 
 export const CreateSchema = z.object({
-  path: z.string().min(1).describe("Output .pica.svg file path"),
+  path: z.string().min(1).describe("Output .rekix.svg file path"),
   width: z.number().int().positive().max(8192).default(800).describe("Canvas width in px"),
   height: z.number().int().positive().max(8192).default(600).describe("Canvas height in px"),
   background: z.string().trim().min(1).default("#ffffff").describe("Canvas background color (CSS color)"),
@@ -58,7 +58,7 @@ export const CreateSchema = z.object({
 export type CreateInput = z.infer<typeof CreateSchema>;
 
 export const ReadSchema = z.object({
-  path: z.string().min(1).describe("Input .pica.svg file path"),
+  path: z.string().min(1).describe("Input .rekix.svg file path"),
   includeRaw: z.boolean().default(false).describe("Include raw SVG text in the response"),
   bboxMode: z.enum(["fast", "exact"]).default("fast").describe("fast = geometry math, exact = headless Chromium getBBox()"),
   tree: z.boolean().default(false).describe("Include nested tree in addition to flat node list"),
@@ -74,7 +74,7 @@ export const PatchOpSchema = z.discriminatedUnion("op", [
     tag: z.string().min(1).describe("SVG tag name, e.g. rect, circle, path, text, g"),
     attrs: AttrsRecord.optional().describe("Attributes to set on the new element"),
     textContent: z.string().optional().describe("Text content (for text/tspan)"),
-    parentId: z.string().default("pica-root").describe("Parent element id"),
+    parentId: z.string().default("rekix-root").describe("Parent element id"),
     position: z.number().int().min(0).optional().describe("Child index within parent (append if omitted)"),
   }),
   z.object({
@@ -96,13 +96,13 @@ export const PatchOpSchema = z.discriminatedUnion("op", [
   }),
   z.object({
     op: z.literal("setDefs"),
-    defsSvg: z.string().describe("Raw SVG markup to place inside <defs id='pica-defs'>"),
+    defsSvg: z.string().describe("Raw SVG markup to place inside <defs id='rekix-defs'>"),
   }),
 ]);
 export type PatchOp = z.infer<typeof PatchOpSchema>;
 
 export const PatchSchema = z.object({
-  path: z.string().min(1).describe("Target .pica.svg file path"),
+  path: z.string().min(1).describe("Target .rekix.svg file path"),
   ops: z.array(PatchOpSchema).min(1).describe("Batch DOM mutations applied atomically by #id"),
 });
 export type PatchInput = z.infer<typeof PatchSchema>;
@@ -120,7 +120,7 @@ export const AnimateTargetSchema = z.object({
 export type AnimateTarget = z.infer<typeof AnimateTargetSchema>;
 
 export const AnimateSchema = z.object({
-  path: z.string().min(1).describe("Target .pica.svg file path"),
+  path: z.string().min(1).describe("Target .rekix.svg file path"),
   name: z.string().min(1).describe("Keyframes name, e.g. spin, fadeUp"),
   keyframes: z.string().optional().describe("Keyframe body, e.g. '0%{opacity:0}100%{opacity:1}' (required when creating)"),
   animations: z.array(AnimateTargetSchema).optional().describe("Target animation rules to add/update"),
@@ -129,7 +129,7 @@ export const AnimateSchema = z.object({
 export type AnimateInput = z.infer<typeof AnimateSchema>;
 
 export const ConfigureSchema = z.object({
-  path: z.string().min(1).describe("Target .pica.svg file path"),
+  path: z.string().min(1).describe("Target .rekix.svg file path"),
   width: z.number().int().positive().max(8192).optional().describe("Canvas width in px"),
   height: z.number().int().positive().max(8192).optional().describe("Canvas height in px"),
   background: z.string().trim().min(1).optional().describe("Canvas background CSS color"),
@@ -139,7 +139,7 @@ export const ConfigureSchema = z.object({
 export type ConfigureInput = z.infer<typeof ConfigureSchema>;
 
 export const InspectSchema = z.object({
-  path: z.string().min(1).describe("Input .pica.svg file path"),
+  path: z.string().min(1).describe("Input .rekix.svg file path"),
   timeMs: z.number().min(0).default(0).describe("Animation timestamp in ms. Static designs render via resvg; animated designs (and any timeMs>0) capture via headless Chromium CDP when available, else static resvg fallback at timeMs=0"),
   showGrid: z.boolean().default(false).describe("Overlay subtle 100px grid (non-persisted)"),
   showIds: z.boolean().default(false).describe("Overlay #id bounding-box badges (non-persisted)"),
@@ -149,7 +149,7 @@ export const InspectSchema = z.object({
 export type InspectInput = z.infer<typeof InspectSchema>;
 
 export const ExportSchema = z.object({
-  path: z.string().min(1).describe("Input .pica.svg file path"),
+  path: z.string().min(1).describe("Input .rekix.svg file path"),
   format: z.enum(["svg", "png", "jpg", "jpeg", "webp", "mp4"]).describe("Output format"),
   outPath: z.string().min(1).describe("Output file path"),
   scale: z.number().positive().max(4).default(1).describe("Render scale factor"),
@@ -208,11 +208,11 @@ export async function handleCreate(input: z.input<typeof CreateSchema>): Promise
     const width = input.width ?? 800;
     const height = input.height ?? 600;
     const background = (input.background ?? "#ffffff").trim();
-    if (background.length === 0) throw new Error("pica_create failed: background must not be empty.");
+    if (background.length === 0) throw new Error("rekix_create failed: background must not be empty.");
     assertSafeAttrValue("fill", background);
     const fps = input.fps ?? 30;
     const durationMs = input.durationMs ?? 2000;
-    const svg = buildPicaSvg({
+    const svg = buildRekixSvg({
       width,
       height,
       background,
@@ -233,7 +233,7 @@ export async function handleCreate(input: z.input<typeof CreateSchema>): Promise
       ...previewField(),
     });
   } catch (e) {
-    return errText(`pica_create failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_create failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -242,7 +242,7 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
   try {
     safePath = resolveSafePath(input.path);
   } catch (e) {
-    return errText(`pica_read failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_read failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   try {
     const includeRaw = input.includeRaw ?? false;
@@ -252,13 +252,13 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
     try {
       raw = await Bun.file(safePath).text();
     } catch {
-      return errText(`pica_read failed: file not found: ${safePath}. Create it first with pica_create.`);
+      return errText(`rekix_read failed: file not found: ${safePath}. Create it first with rekix_create.`);
     }
-    const parsed = parsePica(raw);
+    const parsed = parseRekix(raw);
     let nodes = parsed.nodesFlat;
     if (bboxMode === "exact") {
       if (!findChromeBinary()) {
-        return errText(`pica_read exact bbox failed: ${chromeMissingMessage()}`);
+        return errText(`rekix_read exact bbox failed: ${chromeMissingMessage()}`);
       }
       try {
         const exact = await getExactBboxes(raw, parsed.width, parsed.height);
@@ -268,7 +268,7 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
           return b ? { ...n, bbox: { x: b.x, y: b.y, w: b.w, h: b.h } } : n;
         });
       } catch (e) {
-        return errText(`pica_read exact bbox failed: ${e instanceof Error ? e.message : String(e)}`);
+        return errText(`rekix_read exact bbox failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     const out: Record<string, unknown> = {
@@ -286,12 +286,12 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
     if (includeRaw) out["raw"] = raw;
     return okText(out);
   } catch (e) {
-    return errText(`pica_read failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_read failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
-const PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-bg", "pica-root", "pica-debug-overlay"]);
-const UPDATE_PROTECTED_IDS = new Set(["pica-meta", "pica-defs", "pica-anim", "pica-root", "pica-debug-overlay"]);
+const PROTECTED_IDS = new Set(["rekix-meta", "rekix-defs", "rekix-anim", "rekix-bg", "rekix-root", "rekix-debug-overlay"]);
+const UPDATE_PROTECTED_IDS = new Set(["rekix-meta", "rekix-defs", "rekix-anim", "rekix-root", "rekix-debug-overlay"]);
 const SAFE_BG_ATTRS = new Set(["fill", "opacity", "fill-opacity"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -336,50 +336,50 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
   try {
     safePath = resolveSafePath(input.path);
   } catch (e) {
-    return errText(`pica_patch failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_patch failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   let raw: string;
   try {
     raw = await Bun.file(safePath).text();
   } catch {
-    return errText(`pica_patch failed: file not found: ${safePath}. Create it first with pica_create.`);
+    return errText(`rekix_patch failed: file not found: ${safePath}. Create it first with rekix_create.`);
   }
   try {
     assertNoScript(raw);
     const doc = loadXmlDoc(raw);
-    ensurePicaSkeleton(doc);
+    ensureRekixSkeleton(doc);
 
     for (const op of input.ops) {
       if (op.op === "add") {
         const localTag = op.tag.includes(":") ? (op.tag.split(":").pop() ?? op.tag).toLowerCase() : op.tag.toLowerCase();
         if (localTag === "style") {
-          throw new Error('pica_patch add failed: <style> elements are managed by pica_animate.');
+          throw new Error('rekix_patch add failed: <style> elements are managed by rekix_animate.');
         }
         sanitizeTag(op.tag);
         if (!ID_RE.test(op.id)) {
           throw new Error(
-            `pica_patch add failed: invalid id '#${op.id}'. Use /^[a-zA-Z_][a-zA-Z0-9_-]*$/.`,
+            `rekix_patch add failed: invalid id '#${op.id}'. Use /^[a-zA-Z_][a-zA-Z0-9_-]*$/.`,
           );
         }
         if (isForbiddenTag(op.id)) {
-          throw new Error(`pica_patch add failed: id '#${op.id}' is forbidden.`);
+          throw new Error(`rekix_patch add failed: id '#${op.id}' is forbidden.`);
         }
         if (PROTECTED_IDS.has(op.id)) {
-          throw new Error(`pica_patch add failed: '#${op.id}' is protected and cannot be added.`);
+          throw new Error(`rekix_patch add failed: '#${op.id}' is protected and cannot be added.`);
         }
         const attrs = sanitizeAttrs(op.attrs);
         if (op.textContent) assertNoScript(op.textContent);
-        if (getElById(doc, op.id)) throw new Error(`pica_patch add failed: id '#${op.id}' already exists.`);
-        const parent = getElById(doc, op.parentId ?? "pica-root");
-        if (!parent) throw new Error(`pica_patch add failed: parent '#${op.parentId ?? "pica-root"}' not found.`);
+        if (getElById(doc, op.id)) throw new Error(`rekix_patch add failed: id '#${op.id}' already exists.`);
+        const parent = getElById(doc, op.parentId ?? "rekix-root");
+        if (!parent) throw new Error(`rekix_patch add failed: parent '#${op.parentId ?? "rekix-root"}' not found.`);
         const el = doc.createElementNS(SVG_NS, op.tag);
         el.setAttribute("id", op.id);
         for (const [k, v] of Object.entries(attrs)) {
           if (v === null) {
-            throw new Error(`pica_patch add failed: attribute '${k}' cannot be null on add.`);
+            throw new Error(`rekix_patch add failed: attribute '${k}' cannot be null on add.`);
           }
           if (localAttrName(k).startsWith("on")) {
-            throw new Error(`pica_patch add failed: event-handler attribute '${k}' is not allowed.`);
+            throw new Error(`rekix_patch add failed: event-handler attribute '${k}' is not allowed.`);
           }
           el.setAttribute(k, v);
         }
@@ -398,21 +398,21 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
         }
       } else if (op.op === "update") {
         if (UPDATE_PROTECTED_IDS.has(op.id)) {
-          throw new Error(`pica_patch update failed: '#${op.id}' is protected and cannot be updated.`);
+          throw new Error(`rekix_patch update failed: '#${op.id}' is protected and cannot be updated.`);
         }
         const el = getElById(doc, op.id);
-        if (!el) throw new Error(`pica_patch update failed: target '#${op.id}' not found.`);
-        if (op.id === "pica-bg") {
+        if (!el) throw new Error(`rekix_patch update failed: target '#${op.id}' not found.`);
+        if (op.id === "rekix-bg") {
           if (op.textContent !== undefined) {
-            throw new Error("pica_patch update failed: '#pica-bg' cannot have textContent.");
+            throw new Error("rekix_patch update failed: '#rekix-bg' cannot have textContent.");
           }
           const attrs = sanitizeAttrs(op.attrs);
           for (const [k, v] of Object.entries(attrs)) {
             if (localAttrName(k) === "id" || k.toLowerCase() === "id") {
-              throw new Error("pica_patch update failed: '#pica-bg' id cannot be changed.");
+              throw new Error("rekix_patch update failed: '#rekix-bg' id cannot be changed.");
             }
             if (!SAFE_BG_ATTRS.has(localAttrName(k))) {
-              throw new Error(`pica_patch update failed: attribute '${k}' is not allowed on '#pica-bg'. Allowed: fill, opacity, fill-opacity.`);
+              throw new Error(`rekix_patch update failed: attribute '${k}' is not allowed on '#rekix-bg'. Allowed: fill, opacity, fill-opacity.`);
             }
           }
           for (const [k, v] of Object.entries(attrs)) {
@@ -422,7 +422,7 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
           if (Object.prototype.hasOwnProperty.call(attrs, "fill")) {
             const fillVal = attrs["fill"];
             if (typeof fillVal === "string") {
-              const metaEl = getElById(doc, "pica-meta");
+              const metaEl = getElById(doc, "rekix-meta");
               if (metaEl?.textContent) {
                 try {
                   const meta = parseMeta(doc);
@@ -437,7 +437,7 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
           const attrs = sanitizeAttrs(op.attrs);
           for (const [k] of Object.entries(attrs)) {
             if (localAttrName(k) === "id") {
-              throw new Error("pica_patch update failed: id attribute cannot be changed or removed.");
+              throw new Error("rekix_patch update failed: id attribute cannot be changed or removed.");
             }
           }
           for (const [k, v] of Object.entries(attrs)) {
@@ -451,25 +451,25 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
         }
       } else if (op.op === "remove") {
         if (PROTECTED_IDS.has(op.id)) {
-          throw new Error(`pica_patch remove failed: '#${op.id}' is a protected skeleton element.`);
+          throw new Error(`rekix_patch remove failed: '#${op.id}' is a protected skeleton element.`);
         }
         const el = getElById(doc, op.id);
-        if (!el) throw new Error(`pica_patch remove failed: target '#${op.id}' not found.`);
+        if (!el) throw new Error(`rekix_patch remove failed: target '#${op.id}' not found.`);
         el.remove();
       } else if (op.op === "reorder") {
         const el = getElById(doc, op.id);
-        if (!el) throw new Error(`pica_patch reorder failed: target '#${op.id}' not found.`);
+        if (!el) throw new Error(`rekix_patch reorder failed: target '#${op.id}' not found.`);
         if (PROTECTED_IDS.has(op.id)) {
-          throw new Error(`pica_patch reorder failed: '#${op.id}' is protected and cannot be moved.`);
+          throw new Error(`rekix_patch reorder failed: '#${op.id}' is protected and cannot be moved.`);
         }
-        const newParentId = op.parentId ?? (el.parentElement?.getAttribute("id") ?? "pica-root");
+        const newParentId = op.parentId ?? (el.parentElement?.getAttribute("id") ?? "rekix-root");
         const newParent = getElById(doc, newParentId);
-        if (!newParent) throw new Error(`pica_patch reorder failed: parent '#${newParentId}' not found.`);
+        if (!newParent) throw new Error(`rekix_patch reorder failed: parent '#${newParentId}' not found.`);
         // Guard: never move an element into itself or one of its descendants.
         let cursor: Element | null = newParent;
         while (cursor) {
           if (cursor === el) {
-            throw new Error(`pica_patch reorder failed: cannot move '#${op.id}' into itself or its own descendant.`);
+            throw new Error(`rekix_patch reorder failed: cannot move '#${op.id}' into itself or its own descendant.`);
           }
           cursor = cursor.parentElement;
         }
@@ -477,7 +477,7 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
         if (op.beforeId) {
           const ref = getElById(doc, op.beforeId);
           if (!ref || ref.parentElement !== newParent) {
-            throw new Error(`pica_patch reorder failed: beforeId '#${op.beforeId}' not found in parent '#${newParentId}'.`);
+            throw new Error(`rekix_patch reorder failed: beforeId '#${op.beforeId}' not found in parent '#${newParentId}'.`);
           }
           newParent.insertBefore(el, ref);
         } else if (op.newIndex !== undefined) {
@@ -493,13 +493,13 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
         }
       } else if (op.op === "setDefs") {
         sanitizeDefsSvg(op.defsSvg);
-        const defs = getElById(doc, "pica-defs");
-        if (!defs) throw new Error("pica_patch setDefs failed: #pica-defs not found.");
+        const defs = getElById(doc, "rekix-defs");
+        if (!defs) throw new Error("rekix_patch setDefs failed: #rekix-defs not found.");
         defs.innerHTML = op.defsSvg;
       }
     }
 
-    ensurePicaSkeleton(doc);
+    ensureRekixSkeleton(doc);
     const out = serializeDoc(doc);
     assertNoScript(out);
     assertWellFormedXml(out);
@@ -508,7 +508,7 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
     setCurrentSvg(safePath, out);
     return okText({ ok: true, path: safePath, applied: input.ops.length, ...previewField() });
   } catch (e) {
-    return errText(`pica_patch failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_patch failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -716,29 +716,29 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
   try {
     safePath = resolveSafePath(input.path);
   } catch (e) {
-    return errText(`pica_animate failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_animate failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   let raw: string;
   try {
     raw = await Bun.file(safePath).text();
   } catch {
-    return errText(`pica_animate failed: file not found: ${safePath}. Create it first with pica_create.`);
+    return errText(`rekix_animate failed: file not found: ${safePath}. Create it first with rekix_create.`);
   }
   try {
     assertNoScript(raw);
     if (!ID_RE.test(input.name)) {
-      throw new Error(`pica_animate failed: invalid keyframes name '${input.name}'. Use /^[a-zA-Z_][a-zA-Z0-9_-]*$/.`);
+      throw new Error(`rekix_animate failed: invalid keyframes name '${input.name}'. Use /^[a-zA-Z_][a-zA-Z0-9_-]*$/.`);
     }
     if (input.keyframes) assertNoScript(input.keyframes);
     const doc = loadXmlDoc(raw);
-    ensurePicaSkeleton(doc);
-    const styleEl = getElById(doc, "pica-anim");
-    if (!styleEl) throw new Error("pica_animate failed: #pica-anim not found.");
+    ensureRekixSkeleton(doc);
+    const styleEl = getElById(doc, "rekix-anim");
+    if (!styleEl) throw new Error("rekix_animate failed: #rekix-anim not found.");
     let css = (styleEl.textContent ?? "").trim();
 
     const persist = async (nextCss: string): Promise<void> => {
       styleEl.textContent = nextCss;
-      const metaEl = getElById(doc, "pica-meta");
+      const metaEl = getElById(doc, "rekix-meta");
       if (metaEl) {
         try {
           const meta = parseMeta(doc);
@@ -773,7 +773,7 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
     }
     if (!body && !existing) {
       return errText(
-        `pica_animate failed: keyframes body is required to create '@keyframes ${input.name}'. Provide keyframes like '0%{opacity:0}100%{opacity:1}'.`,
+        `rekix_animate failed: keyframes body is required to create '@keyframes ${input.name}'. Provide keyframes like '0%{opacity:0}100%{opacity:1}'.`,
       );
     }
     if (body) {
@@ -794,9 +794,9 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
 
     for (const t of input.animations ?? []) {
       const target = getElById(doc, t.id);
-      if (!target) throw new Error(`pica_animate failed: target '#${t.id}' not found.`);
+      if (!target) throw new Error(`rekix_animate failed: target '#${t.id}' not found.`);
       if (PROTECTED_IDS.has(t.id)) {
-        throw new Error(`pica_animate failed: target '#${t.id}' is protected.`);
+        throw new Error(`rekix_animate failed: target '#${t.id}' is protected.`);
       }
       if (t.easing !== undefined) assertSafeCssValue("easing", t.easing);
       if (t.transformOrigin !== undefined) assertSafeCssValue("transformOrigin", t.transformOrigin);
@@ -819,7 +819,7 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
 
     return okText({ ok: true, path: safePath, name: input.name, targets: (input.animations ?? []).map((t) => t.id), ...previewField() });
   } catch (e) {
-    return errText(`pica_animate failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_animate failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -828,23 +828,23 @@ export async function handleConfigure(input: z.input<typeof ConfigureSchema>): P
   try {
     safePath = resolveSafePath(input.path);
   } catch (e) {
-    return errText(`pica_configure failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_configure failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   let raw: string;
   try {
     raw = await Bun.file(safePath).text();
   } catch {
-    return errText(`pica_configure failed: file not found: ${safePath}. Create it first with pica_create.`);
+    return errText(`rekix_configure failed: file not found: ${safePath}. Create it first with rekix_create.`);
   }
   try {
     assertNoScript(raw);
     const doc = loadXmlDoc(raw);
-    ensurePicaSkeleton(doc);
+    ensureRekixSkeleton(doc);
     const svg = doc.documentElement;
-    if (!svg) throw new Error("pica_configure failed: missing <svg> root.");
+    if (!svg) throw new Error("rekix_configure failed: missing <svg> root.");
     const current = parseDims(doc);
     const meta = parseMeta(doc);
-    const styleEl = getElById(doc, "pica-anim");
+    const styleEl = getElById(doc, "rekix-anim");
     const css = (styleEl?.textContent ?? "").trim();
     const nextW = input.width ?? current.width;
     const nextH = input.height ?? current.height;
@@ -855,14 +855,14 @@ export async function handleConfigure(input: z.input<typeof ConfigureSchema>): P
     }
     if (input.background !== undefined) {
       const trimmedBg = input.background.trim();
-      if (trimmedBg.length === 0) throw new Error("pica_configure failed: background must not be empty.");
+      if (trimmedBg.length === 0) throw new Error("rekix_configure failed: background must not be empty.");
       assertSafeAttrValue("fill", trimmedBg);
-      const bg = getElById(doc, "pica-bg");
-      if (!bg) throw new Error("pica_configure failed: #pica-bg not found.");
+      const bg = getElById(doc, "rekix-bg");
+      if (!bg) throw new Error("rekix_configure failed: #rekix-bg not found.");
       bg.setAttribute("fill", trimmedBg);
     }
-    const metaEl = getElById(doc, "pica-meta");
-    if (!metaEl) throw new Error("pica_configure failed: #pica-meta not found.");
+    const metaEl = getElById(doc, "rekix-meta");
+    if (!metaEl) throw new Error("rekix_configure failed: #rekix-meta not found.");
     const nextFps = input.fps ?? meta.fps;
     const nextBg = input.background !== undefined ? input.background.trim() : meta.background;
     const nextBase = input.durationMs ?? meta.baseDurationMs ?? meta.durationMs;
@@ -880,7 +880,7 @@ export async function handleConfigure(input: z.input<typeof ConfigureSchema>): P
     assertSafeSvgTree(loadXmlDoc(out));
     await atomicWriteFile(safePath, out);
     setCurrentSvg(safePath, out);
-    const parsed = parsePica(out);
+    const parsed = parseRekix(out);
     return okText({
       ok: true,
       path: safePath,
@@ -893,7 +893,7 @@ export async function handleConfigure(input: z.input<typeof ConfigureSchema>): P
       ...previewField(),
     });
   } catch (e) {
-    return errText(`pica_configure failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_configure failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -919,7 +919,7 @@ function buildDebugOverlay(width: number, height: number, nodes: Array<{ id: str
       inner += `<text x="${lx}" y="${ly}" font-size="11" font-family="monospace" fill="#1d4ed8">#${n.id}</text>`;
     }
   }
-  return `<g id="pica-debug-overlay" pointer-events="none">${inner}</g>`;
+  return `<g id="rekix-debug-overlay" pointer-events="none">${inner}</g>`;
 }
 
 export async function handleInspect(input: z.input<typeof InspectSchema>): Promise<ToolResult> {
@@ -932,16 +932,16 @@ export async function handleInspect(input: z.input<typeof InspectSchema>): Promi
   try {
     safePath = resolveSafePath(input.path);
   } catch (e) {
-    return errText(`pica_inspect failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_inspect failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   let raw: string;
   try {
     raw = await Bun.file(safePath).text();
   } catch {
-    return errText(`pica_inspect failed: file not found: ${safePath}.`);
+    return errText(`rekix_inspect failed: file not found: ${safePath}.`);
   }
   try {
-    const parsed = parsePica(stripDebugOverlay(raw));
+    const parsed = parseRekix(stripDebugOverlay(raw));
     assertCanvasBounds(parsed.width, parsed.height, parsed.meta.fps, parsed.meta.durationMs);
     const clean = stripDebugOverlay(raw);
     assertSafeSvgTree(loadXmlDoc(clean));
@@ -979,7 +979,7 @@ export async function handleInspect(input: z.input<typeof InspectSchema>): Promi
       png = renderPngBuffer(svgForRender, effScale);
       note = " (static fallback: CSS animations not evaluated, Chromium missing)";
     } else {
-      return errText(`pica_inspect failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
+      return errText(`rekix_inspect failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
     }
     const summary =
       `Preview ${parsed.width}x${parsed.height} (scale ${effScale}) at t=${timeMs}ms via ${renderer}${note}. ` +
@@ -992,7 +992,7 @@ export async function handleInspect(input: z.input<typeof InspectSchema>): Promi
       ],
     };
   } catch (e) {
-    return errText(`pica_inspect failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_inspect failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
@@ -1020,16 +1020,16 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
     safeOut = resolveSafePath(input.outPath);
     assertSafeFfmpegOutPath(input.outPath, safeOut);
   } catch (e) {
-    return errText(`pica_export failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_export failed: ${e instanceof Error ? e.message : String(e)}`);
   }
   let raw: string;
   try {
     raw = await Bun.file(safePath).text();
   } catch {
-    return errText(`pica_export failed: file not found: ${safePath}.`);
+    return errText(`rekix_export failed: file not found: ${safePath}.`);
   }
   try {
-    const parsed = parsePica(raw);
+    const parsed = parseRekix(raw);
     assertCanvasBounds(parsed.width, parsed.height, parsed.meta.fps, parsed.meta.durationMs);
     const clean = stripDebugOverlay(raw);
     assertSafeSvgTree(loadXmlDoc(clean));
@@ -1038,7 +1038,7 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
 
     if (input.format === "svg") {
       if (timeMs !== 0) {
-        return errText("pica_export failed: timeMs is only supported for raster/video exports.");
+        return errText("rekix_export failed: timeMs is only supported for raster/video exports.");
       }
       await exportSvgClean(safePath, safeOut);
       return okText({ ok: true, format: "svg", outPath: safeOut, width: parsed.width, height: parsed.height });
@@ -1046,7 +1046,7 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
     const needsChromiumFrame = timeMs > 0 || (parsed.animations.length > 0 && !!findChromeBinary());
     if (input.format === "png") {
       if (timeMs > 0 && !findChromeBinary()) {
-        return errText(`pica_export failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
+        return errText(`rekix_export failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
       }
       if (needsChromiumFrame && findChromeBinary()) {
         await exportPngAtTime(clean, parsed.width, parsed.height, safeOut, scale, timeMs);
@@ -1057,10 +1057,10 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
     }
     if (input.format === "jpg" || input.format === "jpeg") {
       if (!ffmpegExists()) {
-        return errText("pica_export failed: ffmpeg not found in PATH. Install ffmpeg for jpg/jpeg encoding.");
+        return errText("rekix_export failed: ffmpeg not found in PATH. Install ffmpeg for jpg/jpeg encoding.");
       }
       if (timeMs > 0 && !findChromeBinary()) {
-        return errText(`pica_export failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
+        return errText(`rekix_export failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
       }
       if (needsChromiumFrame && findChromeBinary()) {
         await exportStaticRasterAtTime(clean, parsed.width, parsed.height, safeOut, "jpg", quality, scale, timeMs);
@@ -1071,10 +1071,10 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
     }
     if (input.format === "webp" && !animated) {
       if (!ffmpegExists()) {
-        return errText("pica_export failed: ffmpeg not found in PATH. Install ffmpeg for webp encoding.");
+        return errText("rekix_export failed: ffmpeg not found in PATH. Install ffmpeg for webp encoding.");
       }
       if (timeMs > 0 && !findChromeBinary()) {
-        return errText(`pica_export failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
+        return errText(`rekix_export failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
       }
       if (needsChromiumFrame && findChromeBinary()) {
         await exportStaticRasterAtTime(clean, parsed.width, parsed.height, safeOut, "webp", quality, scale, timeMs);
@@ -1085,10 +1085,10 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
     }
     // Animated paths need chromium + ffmpeg
     if (!findChromeBinary()) {
-      return errText(`pica_export failed: ${chromeMissingMessage()}`);
+      return errText(`rekix_export failed: ${chromeMissingMessage()}`);
     }
     if (!ffmpegExists()) {
-      return errText("pica_export failed: ffmpeg not found in PATH. Install ffmpeg for video encoding.");
+      return errText("rekix_export failed: ffmpeg not found in PATH. Install ffmpeg for video encoding.");
     }
     const fps = input.fps ?? parsed.meta.fps ?? 30;
     const durationMs = parsed.meta.durationMs ?? 2000;
@@ -1100,7 +1100,7 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
     await exportAnimated(clean, parsed.width, parsed.height, safeOut, "webp", fps, durationMs, scale, quality);
     return okText({ ok: true, format: "webp", animated: true, outPath: safeOut, width: w, height: h, fps, durationMs });
   } catch (e) {
-    return errText(`pica_export failed: ${e instanceof Error ? e.message : String(e)}`);
+    return errText(`rekix_export failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

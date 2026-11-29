@@ -17,60 +17,60 @@ import {
 } from "./tools.js";
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: "pica", version: "0.1.3" });
+  const server = new McpServer({ name: "rekix", version: "0.1.4" });
 
   server.registerTool(
-    "pica_create",
+    "rekix_create",
     {
       title: "Create canvas",
-      description: "Initialize a .pica.svg canvas with metadata, defs, style, background, and root. Notifies live preview.",
+      description: "Initialize a .rekix.svg canvas with metadata, defs, style, background, and root. Notifies live preview.",
       inputSchema: CreateSchema,
     },
     async (args) => handleCreate(args),
   );
 
   server.registerTool(
-    "pica_read",
+    "rekix_read",
     {
       title: "Read canvas",
-      description: "Parse .pica.svg and return canvas dims, metadata, animations, and node list with bboxes. Set bboxMode exact for Chromium getBBox().",
+      description: "Parse .rekix.svg and return canvas dims, metadata, animations, and node list with bboxes. Set bboxMode exact for Chromium getBBox().",
       inputSchema: ReadSchema,
     },
     async (args) => handleRead(args),
   );
 
   server.registerTool(
-    "pica_patch",
+    "rekix_patch",
     {
       title: "Patch canvas",
-      description: "Apply batch DOM mutations (add, update, remove, reorder, setDefs) atomically by #id. DOM-based SVG sanitization rejects <script> and other unsafe markup; pica-meta, pica-defs, pica-anim, and pica-root are blocked from mutation, while pica-bg allows safe styling attributes (fill, opacity, fill-opacity).",
+      description: "Apply batch DOM mutations (add, update, remove, reorder, setDefs) atomically by #id. DOM-based SVG sanitization rejects <script> and other unsafe markup; rekix-meta, rekix-defs, rekix-anim, and rekix-root are blocked from mutation, while rekix-bg allows safe styling attributes (fill, opacity, fill-opacity).",
       inputSchema: PatchSchema,
     },
     async (args) => handlePatch(args),
   );
 
   server.registerTool(
-    "pica_animate",
+    "rekix_animate",
     {
       title: "Animate canvas",
-      description: "Add, update, or remove @keyframes and #id animation rules in <style id='pica-anim'>. Multiple animations stack as comma-separated entries per #id; durationMs is recalculated automatically.",
+      description: "Add, update, or remove @keyframes and #id animation rules in <style id='rekix-anim'>. Multiple animations stack as comma-separated entries per #id; durationMs is recalculated automatically.",
       inputSchema: AnimateSchema,
     },
     async (args) => handleAnimate(args),
   );
 
   server.registerTool(
-    "pica_configure",
+    "rekix_configure",
     {
       title: "Configure canvas",
-      description: "Update canvas-level properties (width, height, background, fps, durationMs) on an existing .pica.svg. Updates svg dimensions, background fill, and metadata atomically.",
+      description: "Update canvas-level properties (width, height, background, fps, durationMs) on an existing .rekix.svg. Updates svg dimensions, background fill, and metadata atomically.",
       inputSchema: ConfigureSchema,
     },
     async (args) => handleConfigure(args),
   );
 
   server.registerTool(
-    "pica_inspect",
+    "rekix_inspect",
     {
       title: "Inspect preview",
       description: "Render a preview PNG. Static designs at timeMs=0 use resvg; animated designs (and any timeMs>0) capture via headless Chromium CDP when available, else static resvg fallback at timeMs=0. Optional grid/id overlays.",
@@ -80,7 +80,7 @@ export function createServer(): McpServer {
   );
 
   server.registerTool(
-    "pica_export",
+    "rekix_export",
     {
       title: "Export asset",
       description: "Export svg, png, jpg/jpeg, static webp, mp4, or animated webp. Static frames use resvg or timeMs capture via Chromium; animated exports use Chromium frames piped to ffmpeg.",
