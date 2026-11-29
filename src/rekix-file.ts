@@ -5,7 +5,7 @@ import { fastBbox, unionBboxes } from "./bbox.js";
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
 
-export interface PicaMeta {
+export interface RekixMeta {
   version: 1;
   fps: number;
   durationMs: number;
@@ -20,31 +20,31 @@ export interface Bbox {
   h: number;
 }
 
-export interface PicaNode {
+export interface RekixNode {
   id: string;
   tag: string;
   attrs: Record<string, string>;
   bbox: Bbox;
 }
 
-export interface PicaNodeTree extends PicaNode {
-  children: PicaNodeTree[];
+export interface RekixNodeTree extends RekixNode {
+  children: RekixNodeTree[];
 }
 
-export interface PicaAnimations {
+export interface RekixAnimations {
   name: string;
   keyframes: string;
   targets: string[];
 }
 
-export interface ParsedPica {
+export interface ParsedRekix {
   width: number;
   height: number;
-  meta: PicaMeta;
+  meta: RekixMeta;
   cssText: string;
-  animations: PicaAnimations[];
-  nodesFlat: PicaNode[];
-  nodesTree: PicaNodeTree[];
+  animations: RekixAnimations[];
+  nodesFlat: RekixNode[];
+  nodesTree: RekixNodeTree[];
   raw: string;
 }
 
@@ -56,7 +56,7 @@ export function escapeAttr(s: string): string {
     .replace(/>/g, "&gt;");
 }
 
-export function buildPicaSvg(opts: {
+export function buildRekixSvg(opts: {
   width: number;
   height: number;
   background: string;
@@ -64,15 +64,15 @@ export function buildPicaSvg(opts: {
   durationMs: number;
 }): string {
   const { width, height, background, fps, durationMs } = opts;
-  const meta: PicaMeta = { version: 1, fps, durationMs, background, baseDurationMs: durationMs };
+  const meta: RekixMeta = { version: 1, fps, durationMs, background, baseDurationMs: durationMs };
   const metaJson = JSON.stringify(meta);
   return (
     `<svg xmlns="${SVG_NS}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
-    `<metadata id="pica-meta">${escapeAttr(metaJson)}</metadata>` +
-    `<defs id="pica-defs"></defs>` +
-    `<style id="pica-anim"></style>` +
-    `<rect id="pica-bg" width="100%" height="100%" fill="${escapeAttr(background)}"/>` +
-    `<g id="pica-root"></g>` +
+    `<metadata id="rekix-meta">${escapeAttr(metaJson)}</metadata>` +
+    `<defs id="rekix-defs"></defs>` +
+    `<style id="rekix-anim"></style>` +
+    `<rect id="rekix-bg" width="100%" height="100%" fill="${escapeAttr(background)}"/>` +
+    `<g id="rekix-root"></g>` +
     `</svg>`
   );
 }
@@ -150,7 +150,7 @@ export function assertWellFormedXml(xml: string): void {
 
 export function assertNoScript(s: string): void {
   if (/(<\s*\/?\s*svg\s*:\s*script\b|<\s*\/?\s*script\b)/i.test(s)) {
-    throw new Error("Rejected: <script> elements are not allowed in .pica.svg files.");
+    throw new Error("Rejected: <script> elements are not allowed in .rekix.svg files.");
   }
 }
 
@@ -206,18 +206,18 @@ export function parseDims(doc: Document): { width: number; height: number } {
   return { width: w, height: h };
 }
 
-export function parseMeta(doc: Document): PicaMeta {
-  const metaEl = getElById(doc, "pica-meta");
-  const fallback: PicaMeta = { version: 1, fps: 30, durationMs: 2000, background: "#ffffff" };
+export function parseMeta(doc: Document): RekixMeta {
+  const metaEl = getElById(doc, "rekix-meta");
+  const fallback: RekixMeta = { version: 1, fps: 30, durationMs: 2000, background: "#ffffff" };
   if (!metaEl || !metaEl.textContent) return fallback;
   try {
     const raw = metaEl.textContent.trim();
-    const j = JSON.parse(raw) as Partial<PicaMeta>;
+    const j = JSON.parse(raw) as Partial<RekixMeta>;
     const durationMs =
       typeof j.durationMs === "number" && Number.isFinite(j.durationMs)
         ? j.durationMs
         : fallback.durationMs;
-    const baseRaw = (j as Partial<PicaMeta>).baseDurationMs;
+    const baseRaw = (j as Partial<RekixMeta>).baseDurationMs;
     return {
       version: 1,
       fps: typeof j.fps === "number" && Number.isFinite(j.fps) ? j.fps : fallback.fps,
@@ -236,16 +236,16 @@ export function resolveSafePath(inputPath: string): string {
     throw new Error("Rejected: path contains null bytes.");
   }
   const resolved = resolve(inputPath);
-  const rootRaw = process.env["PICA_ROOT"];
+  const rootRaw = process.env["REKIX_ROOT"];
   if (!rootRaw || rootRaw.length === 0) return resolved;
   if (rootRaw.includes("\0")) {
-    throw new Error("Rejected: PICA_ROOT contains null bytes.");
+    throw new Error("Rejected: REKIX_ROOT contains null bytes.");
   }
   let canonicalRoot: string;
   try {
     canonicalRoot = realpathSync(resolve(rootRaw));
   } catch {
-    throw new Error(`Rejected: path escapes PICA_ROOT (${resolve(rootRaw)}).`);
+    throw new Error(`Rejected: path escapes REKIX_ROOT (${resolve(rootRaw)}).`);
   }
   // Target files may not exist yet (create/export). Walk up to the nearest
   // existing ancestor, canonicalize it, then rejoin the remaining segments.
@@ -275,12 +275,12 @@ export function resolveSafePath(inputPath: string): string {
   try {
     canonicalAncestor = realpathSync(ancestor);
   } catch {
-    throw new Error(`Rejected: path escapes PICA_ROOT (${canonicalRoot}).`);
+    throw new Error(`Rejected: path escapes REKIX_ROOT (${canonicalRoot}).`);
   }
   const canonicalTarget = rest.length > 0 ? join(canonicalAncestor, ...rest) : canonicalAncestor;
   const rel = relative(canonicalRoot, canonicalTarget);
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../") || isAbsolute(rel)) {
-    throw new Error(`Rejected: path escapes PICA_ROOT (${canonicalRoot}).`);
+    throw new Error(`Rejected: path escapes REKIX_ROOT (${canonicalRoot}).`);
   }
   return canonicalTarget;
 }
@@ -466,8 +466,8 @@ export function assertSafeSvgTree(doc: Document): void {
     }
     if (localTagName(String(tag)) === "style") {
       const sid = (el as unknown as { getAttribute?: (n: string) => string | null }).getAttribute?.("id") ?? null;
-      if (sid !== "pica-anim") {
-        throw new Error('Rejected: only <style id="pica-anim"> is allowed.');
+      if (sid !== "rekix-anim") {
+        throw new Error('Rejected: only <style id="rekix-anim"> is allowed.');
       }
       const css = normalizeCssForCheck(el.textContent ?? "").toLowerCase();
       if (
@@ -490,7 +490,7 @@ export function assertSafeDefsSvg(defsSvg: string): void {
   assertSafeSvgTree(doc);
 }
 
-export function parseAnimationsList(cssText: string): PicaAnimations[] {
+export function parseAnimationsList(cssText: string): RekixAnimations[] {
   const names = new Set<string>();
   const kfRe = /@keyframes\s+([A-Za-z0-9_-]+)/g;
   let m: RegExpExecArray | null;
@@ -498,7 +498,7 @@ export function parseAnimationsList(cssText: string): PicaAnimations[] {
     const n = m[1];
     if (n) names.add(n);
   }
-  const out: PicaAnimations[] = [];
+  const out: RekixAnimations[] = [];
   for (const name of names) {
     const body = extractKeyframesBody(cssText, name);
     const targets = findAnimationTargets(cssText, name);
@@ -558,11 +558,11 @@ function textOfElement(el: Element, tag: string): string {
   return "";
 }
 
-function treeFromElement(el: Element): PicaNodeTree {
+function treeFromElement(el: Element): RekixNodeTree {
   const tag = (el.tagName ?? "unknown").toLowerCase();
   const attrs = attrsOf(el);
   const id = attrs["id"] ?? "";
-  const children: PicaNodeTree[] = [];
+  const children: RekixNodeTree[] = [];
   for (let i = 0; i < el.children.length; i++) {
     const c = el.children[i] as Element | undefined;
     if (!c) continue;
@@ -574,9 +574,9 @@ function treeFromElement(el: Element): PicaNodeTree {
   return { id, tag, attrs, bbox, children };
 }
 
-function flattenTree(trees: PicaNodeTree[]): PicaNode[] {
-  const out: PicaNode[] = [];
-  const walk = (t: PicaNodeTree): void => {
+function flattenTree(trees: RekixNodeTree[]): RekixNode[] {
+  const out: RekixNode[] = [];
+  const walk = (t: RekixNodeTree): void => {
     const { children: _c, ...rest } = t;
     out.push(rest);
     for (const c of t.children) walk(c);
@@ -585,15 +585,15 @@ function flattenTree(trees: PicaNodeTree[]): PicaNode[] {
   return out;
 }
 
-export function parsePica(svgText: string): ParsedPica {
+export function parseRekix(svgText: string): ParsedRekix {
   const doc = loadXmlDoc(svgText);
   const { width, height } = parseDims(doc);
   const meta = parseMeta(doc);
-  const styleEl = getElById(doc, "pica-anim");
+  const styleEl = getElById(doc, "rekix-anim");
   const cssText = (styleEl?.textContent ?? "").trim();
   const animations = parseAnimationsList(cssText);
-  const root = getElById(doc, "pica-root");
-  const nodesTree: PicaNodeTree[] = [];
+  const root = getElById(doc, "rekix-root");
+  const nodesTree: RekixNodeTree[] = [];
   if (root) {
     for (let i = 0; i < root.children.length; i++) {
       const c = root.children[i] as Element | undefined;
@@ -601,19 +601,19 @@ export function parsePica(svgText: string): ParsedPica {
       nodesTree.push(treeFromElement(c));
     }
   }
-  const nodesFlat: PicaNode[] = flattenTree(nodesTree);
+  const nodesFlat: RekixNode[] = flattenTree(nodesTree);
   return { width, height, meta, cssText, animations, nodesFlat, nodesTree, raw: svgText };
 }
 
 export function stripDebugOverlay(svgText: string): string {
-  return svgText.replace(/<g\s[^>]*id=["']pica-debug-overlay["'][\s\S]*?<\/g\s*>/gi, "");
+  return svgText.replace(/<g\s[^>]*id=["']rekix-debug-overlay["'][\s\S]*?<\/g\s*>/gi, "");
 }
 
-export function ensurePicaSkeleton(doc: Document): void {
-  const ids = ["pica-meta", "pica-defs", "pica-anim", "pica-bg", "pica-root"];
+export function ensureRekixSkeleton(doc: Document): void {
+  const ids = ["rekix-meta", "rekix-defs", "rekix-anim", "rekix-bg", "rekix-root"];
   for (const id of ids) {
     if (!getElById(doc, id)) {
-      throw new Error(`Invalid .pica.svg: missing required element #${id}.`);
+      throw new Error(`Invalid .rekix.svg: missing required element #${id}.`);
     }
   }
 }

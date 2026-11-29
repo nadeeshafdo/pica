@@ -1,6 +1,6 @@
 {
-  "name": "pica-mcp",
-  "version": "0.1.3",
+  "name": "rekix",
+  "version": "0.1.4",
   "description": "Local headless 2D SVG vector design and animation MCP server for coding agents - draw, animate, and export vectors locally with no cloud",
   "license": "MIT",
   "publishConfig": {
@@ -10,13 +10,13 @@
     "bun": ">=1.2.0"
   },
   "author": "Nadeesha Fernando <itsme@nadeeshafdo.dev>",
-  "homepage": "https://github.com/nadeeshafdo/pica#readme",
+  "homepage": "https://github.com/nadeeshafdo/rekix#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nadeeshafdo/pica.git"
+    "url": "git+https://github.com/nadeeshafdo/rekix.git"
   },
   "bugs": {
-    "url": "https://github.com/nadeeshafdo/pica/issues"
+    "url": "https://github.com/nadeeshafdo/rekix/issues"
   },
   "keywords": [
     "mcp",
@@ -38,8 +38,7 @@
   ],
   "type": "module",
   "bin": {
-    "pica": "dist/index.js",
-    "pica-mcp": "dist/index.js"
+    "rekix": "dist/index.js"
   },
   "files": [
     "dist",

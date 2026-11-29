@@ -1,6 +1,6 @@
-# Contributing to pica
+# Contributing to rekix
 
-Thanks for stopping by. `pica` is a tiny local design studio for AI agents: headless-first 2D vectors, keyframe animation, and local exports. We keep it fast, dependency-light, and fun to hack on.
+Thanks for stopping by. `rekix` is a tiny local design studio for AI agents: headless-first 2D vectors, keyframe animation, and local exports. We keep it fast, dependency-light, and fun to hack on.
 
 ## Ground rules
 
@@ -8,14 +8,14 @@ Thanks for stopping by. `pica` is a tiny local design studio for AI agents: head
 - Bun only. No Node, npm, npx, Playwright, Puppeteer, Sharp, Canvas, React, or Vite.
 - Strict TypeScript. `noUncheckedIndexedAccess` is on, so index access accordingly.
 - Keep `stdout` pure JSON-RPC. All logs go to `stderr`. Never `console.log`.
-- Security first. `pica_patch` must keep rejecting `<script>`, `on*` handlers, `javascript:` URLs, invalid XML, and cyclic reorders.
-- Atomic writes only (`.tmp` write + rename). No partial `.pica.svg` files.
+- Security first. `rekix_patch` must keep rejecting `<script>`, `on*` handlers, `javascript:` URLs, invalid XML, and cyclic reorders.
+- Atomic writes only (`.tmp` write + rename). No partial `.rekix.svg` files.
 - Small, focused PRs beat big rewrites.
 
 ## Prerequisites
 
 - [Bun](https://bun.sh/) v1.2+
-- Optional: system `chromium` (or `google-chrome`) for `bboxMode: "exact"`, animated `pica_inspect`, MP4 / animated WebP export
+- Optional: system `chromium` (or `google-chrome`) for `bboxMode: "exact"`, animated `rekix_inspect`, MP4 / animated WebP export
 - Optional: system `ffmpeg` for JPG, WebP, and MP4 export
 
 Missing `chromium` or `ffmpeg` is fine. Static SVG and PNG flows still work, and media tools return actionable errors.
@@ -23,8 +23,8 @@ Missing `chromium` or `ffmpeg` is fine. Static SVG and PNG flows still work, and
 ## Setup
 
 ```bash
-git clone https://github.com/nadeeshafdo/pica.git
-cd pica
+git clone https://github.com/nadeeshafdo/rekix.git
+cd rekix
 bun install
 bun run typecheck
 bun test
@@ -38,7 +38,7 @@ bun test
 | `bun run typecheck` | Strict `tsc --noEmit` check |
 | `bun test` | Integration tests (skips Chromium/FFmpeg cases if absent) |
 | `bun run build` | Bundle CLI to `./dist` |
-| `PICA_PORT=4173 bun src/index.ts` | Run with explicit preview port |
+| `REKIX_PORT=4173 bun src/index.ts` | Run with explicit preview port |
 
 Live preview: open `http://127.0.0.1:4173` for checkerboard artboard, zoom/pan, WebSocket live reload, and timeline scrubber.
 
@@ -48,8 +48,8 @@ Live preview: open `http://127.0.0.1:4173` for checkerboard artboard, zoom/pan, 
 src/
   index.ts      CLI entry, stdio transport
   server.ts     MCP server wiring
-  tools.ts      pica_create/read/patch/animate/configure/inspect/export schemas
-  pica-file.ts  .pica.svg atomic read/patch/animate
+  tools.ts      rekix_create/read/patch/animate/configure/inspect/export schemas
+  rekix-file.ts  .rekix.svg atomic read/patch/animate
   bbox.ts       fast geometry bbox math
   render.ts     resvg static PNG path
   chromium.ts   lazy Chromium CDP frame capture
@@ -57,7 +57,7 @@ src/
   preview.ts    Hono HTTP + WebSocket viewer
   viewer.html   preview UI
 tests/
-  pica.test.ts  integration suite
+  rekix.test.ts  integration suite
 ```
 
 ## Making a change
@@ -83,7 +83,7 @@ tests/
 
 ## Reporting bugs
 
-Include: Bun version (`bun --version`), OS, `chromium`/`ffmpeg` presence and versions, minimal `.pica.svg` or repro ops, expected vs actual output, and relevant `stderr` logs. Security issues: do NOT open a public issue, see `SECURITY.md`.
+Include: Bun version (`bun --version`), OS, `chromium`/`ffmpeg` presence and versions, minimal `.rekix.svg` or repro ops, expected vs actual output, and relevant `stderr` logs. Security issues: do NOT open a public issue, see `SECURITY.md`.
 
 ## License
 
