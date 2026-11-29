@@ -1785,3 +1785,103 @@ describe("input handling and bounds", () => {
     expect(html).toContain("img-src data:");
   });
 });
+
+describe("v0.1.3 reliability", () => {
+  test("animation names with time substrings keep duration", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pica-aniname-"));
+    try {
+      const path = join(dir, "a.pica.svg");
+      expect((await handleCreate({ path, width: 200, height: 120, durationMs: 500 })).isError).toBeFalsy();
+      expect((await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 10, y: 10, width: 20, height: 20 } }] })).isError).toBeFalsy();
+      const a1 = await handleAnimate({ path, name: "fade2s", keyframes: "0%{opacity:0}100%{opacity:1}", animations: [{ id: "r1", durationMs: 3000 }] });
+      expect(a1.isError).toBeFalsy();
+      const read = await handleRead({ path });
+      expect(read.isError).toBeFalsy();
+      const j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
+      expect(j.meta.durationMs).toBe(3000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test("animate rejects debug overlay target", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pica-overlayanim-"));
+    try {
+      const path = join(dir, "o.pica.svg");
+      expect((await handleCreate({ path, width: 120, height: 120 })).isError).toBeFalsy();
+      const res = await handleAnimate({ path, name: "fadeUp", keyframes: "0%{opacity:0}100%{opacity:1}", animations: [{ id: "pica-debug-overlay", durationMs: 500 }] });
+      expect(res.isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test("compact arc flags compute bbox", async () => {
+    const { pathBbox } = await import("../src/bbox.js");
+    for (const d of ["M0 0 A10 10 0 01 20 0", "M0 0 A10 10 0 1120 0", "M0 0 A10 10 0 01-20 0"]) {
+      const b = pathBbox(d);
+      expect(b.w).toBeGreaterThan(0);
+      expect(b.h).toBeGreaterThan(0);
+    }
+    expect(pathBbox("M0 0 A10 10 0 01 20 0")).toEqual({ x: 0, y: -10, w: 20, h: 20 });
+  });
+
+  test("file url rejected while normal style allowed", async () => {
+    const { assertSafeAttrValue } = await import("../src/pica-file.js");
+    expect(() => assertSafeAttrValue("href", "file:///etc/passwd")).toThrow();
+    expect(() => assertSafeAttrValue("style", "fill:red")).not.toThrow();
+    expect(() => assertSafeAttrValue("fill", "red")).not.toThrow();
+  });
+
+  test("bare ampersand rejected while entities allowed", async () => {
+    const { assertWellFormedXml } = await import("../src/pica-file.js");
+    expect(() => assertWellFormedXml('<svg xmlns="http://www.w3.org/2000/svg"><text>A & B</text></svg>')).toThrow();
+    expect(() => assertWellFormedXml('<svg xmlns="http://www.w3.org/2000/svg"><text>A &amp; B</text></svg>')).not.toThrow();
+    expect(() => assertWellFormedXml('<svg xmlns="http://www.w3.org/2000/svg"><text>A &#38; B</text></svg>')).not.toThrow();
+  });
+
+  test("invalid svg fails before chromium boot", async () => {
+    await closeBrowser().catch(() => undefined);
+    const bad = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><script>alert(1)</script></svg>';
+    let threwShot = false;
+    try {
+      await screenshotAtTime(bad, 64, 64, 0, 1);
+    } catch {
+      threwShot = true;
+    }
+    expect(threwShot).toBe(true);
+    let threwFrames = false;
+    try {
+      await captureFrames(bad, 64, 64, 500, 5, 1, () => {});
+    } catch {
+      threwFrames = true;
+    }
+    expect(threwFrames).toBe(true);
+    await closeBrowser().catch(() => undefined);
+  }, 60000);
+
+  test("non-ascii text renders without error", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><text x="10" y="30" font-size="20">sinhala \u0dc3\u0dd2\u0d82\u0dc4\u0dbd CJK \u4e2d\u6587 emoji \u{1F389}</text></svg>';
+    const png = renderPngBuffer(svg, 1);
+    expect(png.length).toBeGreaterThan(100);
+  }, 60000);
+
+  test("1px animated mp4 export succeeds with chromium and ffmpeg", async () => {
+    if (!findChromeBinary() || !ffmpegAvailable()) {
+      console.error("skip 1px mp4: chromium or ffmpeg missing");
+      return;
+    }
+    const dir = await mkdtemp(join(tmpdir(), "pica-1px-"));
+    try {
+      const path = join(dir, "tiny.pica.svg");
+      expect((await handleCreate({ path, width: 1, height: 8, durationMs: 500 })).isError).toBeFalsy();
+      expect((await handlePatch({ path, ops: [{ op: "add", id: "r1", tag: "rect", attrs: { x: 0, y: 0, width: 1, height: 8, fill: "red" } }] })).isError).toBeFalsy();
+      const out = join(dir, "tiny.mp4");
+      const res = await handleExport({ path, format: "mp4", outPath: out });
+      expect(res.isError).toBeFalsy();
+      expect((await Bun.file(out).arrayBuffer()).byteLength).toBeGreaterThan(100);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 120000);
+});
