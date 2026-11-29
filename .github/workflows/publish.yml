@@ -39,4 +39,5 @@ jobs:
             echo "::error::tag $TAG != package.json $PKG"
             exit 1
           fi
-      - run: npm publish --provenance --access public
+      - run: npm install -g npm@latest
+      - run: npm publish --provenance --access public --ignore-scripts

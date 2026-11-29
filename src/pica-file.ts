@@ -403,6 +403,15 @@ export function assertSafeAttrValue(attrName: string, value: string): void {
   if (cleaned.includes("http:") || cleaned.includes("https:") || cleaned.includes("file:")) {
     throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
   }
+  if (cleaned.includes("://")) {
+    throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
+  }
+  const local = lowerName.includes(":") ? (lowerName.split(":").pop() ?? lowerName) : lowerName;
+  if (local === "href" || local === "src" || local === "action" || local === "poster") {
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned) && !cleaned.startsWith("#") && !cleaned.startsWith("data:")) {
+      throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
+    }
+  }
   if (/(^|[\s"'\(,])\/\//.test(cleaned)) {
     throw new Error(`Rejected: external URL in attribute '${attrName}'.`);
   }
