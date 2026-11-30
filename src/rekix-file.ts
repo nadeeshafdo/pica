@@ -62,14 +62,17 @@ export function buildRekixSvg(opts: {
   background: string;
   fps: number;
   durationMs: number;
+  defsSvg?: string;
 }): string {
   const { width, height, background, fps, durationMs } = opts;
+  const defsSvg = (opts.defsSvg ?? "").trim();
+  if (defsSvg.length > 0) assertSafeDefsSvg(defsSvg);
   const meta: RekixMeta = { version: 1, fps, durationMs, background, baseDurationMs: durationMs };
   const metaJson = JSON.stringify(meta);
   return (
     `<svg xmlns="${SVG_NS}" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
     `<metadata id="rekix-meta">${escapeAttr(metaJson)}</metadata>` +
-    `<defs id="rekix-defs"></defs>` +
+    `<defs id="rekix-defs">${defsSvg}</defs>` +
     `<style id="rekix-anim"></style>` +
     `<rect id="rekix-bg" width="100%" height="100%" fill="${escapeAttr(background)}"/>` +
     `<g id="rekix-root"></g>` +

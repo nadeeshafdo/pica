@@ -136,11 +136,13 @@ Open `http://127.0.0.1:4173` in your browser to watch live updates, then ask you
 Initializes a `.rekix.svg` canvas and broadcasts it to live preview clients. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Output `.rekix.svg` file path.
-- `width` (int, default `800`, max `8192`): Canvas width in pixels.
-- `height` (int, default `600`, max `8192`): Canvas height in pixels.
-- `background` (string, default `"#ffffff"`): Canvas background CSS color. Empty values are rejected.
+- `width` (int, optional, default `800`, max `8192`): Canvas width in pixels. Overrides `aspect`.
+- `height` (int, optional, default `600`, max `8192`): Canvas height in pixels. Overrides `aspect`.
+- `background` (string, optional, default `"#ffffff"`): Canvas background CSS color. Empty values are rejected. Overrides `palette`.
 - `fps` (number, default `30`, max `120`): Default frames per second for animated exports.
 - `durationMs` (int, default `2000`, max `600000`): Timeline duration in milliseconds.
+- `aspect` (optional): Size shortcut - `16:9` (1280x720), `9:16` (1080x1920), `1:1` (1080x1080), `og` (1200x630), `slide` (1920x1080), `icon` (512x512).
+- `palette` (optional): Color theme - `fluent-dark`, `brutalist-mono`, `editorial-light`, `neon-dark`, `warm-paper`. Injects safe gradient `defs` and sets background.
 
 ### `rekix_read`
 Parses a `.rekix.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`. Response includes `previewUrl` when preview is active.
@@ -165,9 +167,11 @@ Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` 
 Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style id="rekix-anim">`. Automatically emits `transform-box: fill-box` and `transform-origin` so rotations and scales anchor to the element instead of `(0, 0)`, and recalculates metadata `durationMs` from finite animations plus `baseDurationMs`. Animations with `iterations: "infinite"` do not stretch `durationMs`. Multiple animations stack as comma-separated `animation:` entries per `#id`; re-applying the same `@keyframes` name updates only that entry, and removing a name strips only its entry. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Target `.rekix.svg` file path.
-- `name` (string, required): Keyframes identifier (e.g. `fadeUp`, `spin`).
-- `keyframes` (string, optional): CSS keyframe body (e.g. `"0%{opacity:0}100%{opacity:1}"`). Required when creating a new animation.
-- `animations` (array, optional): Target bindings `{ id, durationMs?, delayMs?, easing?, iterations?, direction?, fill?, transformOrigin? }`.
+- `name` (string, optional): Keyframes identifier (defaults to `preset`). Required unless `preset` is set.
+- `preset` (optional): Animation preset - `fadeIn`, `fadeOut`, `fadeUp`, `fadeDown`, `scaleIn`, `popIn`, `slideLeft`, `slideRight`, `clipReveal`, `drawPath`, `float`, `pulse`, `spin`, `crossfade`. Supplies keyframes and defaults.
+- `keyframes` (string, optional): CSS keyframe body (e.g. `"0%{opacity:0}100%{opacity:1}"`). Overrides preset body when set.
+- `animations` (array, optional): Target bindings `{ id, durationMs?, delayMs?, easing?, iterations?, direction?, fill?, transformOrigin? }`. Missing fields fall back to preset defaults.
+- `staggerMs` (number, optional, `0-60000`): Added per-target delay (`delayMs + idx * staggerMs`).
 - `remove` (boolean, default `false`): Delete the `@keyframes` block and surgically remove only matching entries from comma-separated `animation:` declarations.
 
 ### `rekix_configure`

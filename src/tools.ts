@@ -24,6 +24,15 @@ import {
   stripDebugOverlay,
   type Bbox,
 } from "./rekix-file.js";
+import {
+  ANIMATION_PRESET_NAMES,
+  ANIMATION_PRESETS,
+  ASPECT_PRESET_NAMES,
+  ASPECT_PRESETS,
+  PALETTE_NAMES,
+  PALETTES,
+  type AnimationPresetName,
+} from "./presets.js";
 import { renderPngBuffer } from "./render.js";
 import {
   captureFrames,
@@ -49,11 +58,13 @@ import { getPreviewUrl, setCurrentSvg } from "./preview.js";
 
 export const CreateSchema = z.object({
   path: z.string().min(1).describe("Output .rekix.svg file path"),
-  width: z.number().int().positive().max(8192).default(800).describe("Canvas width in px"),
-  height: z.number().int().positive().max(8192).default(600).describe("Canvas height in px"),
-  background: z.string().trim().min(1).default("#ffffff").describe("Canvas background color (CSS color)"),
+  width: z.number().int().positive().max(8192).optional().describe("Canvas width in px (default 800)"),
+  height: z.number().int().positive().max(8192).optional().describe("Canvas height in px (default 600)"),
+  background: z.string().trim().min(1).optional().describe("Canvas background CSS color"),
   fps: z.number().positive().max(120).default(30).describe("Frames per second for animation export"),
   durationMs: z.number().int().positive().max(600000).default(2000).describe("Timeline duration in ms"),
+  aspect: z.enum(ASPECT_PRESET_NAMES).optional().describe("Size shortcut: 16:9, 9:16, 1:1, og, slide, icon"),
+  palette: z.enum(PALETTE_NAMES).optional().describe("Color theme: fluent-dark, brutalist-mono, editorial-light, neon-dark, warm-paper"),
 });
 export type CreateInput = z.infer<typeof CreateSchema>;
 
@@ -121,10 +132,12 @@ export type AnimateTarget = z.infer<typeof AnimateTargetSchema>;
 
 export const AnimateSchema = z.object({
   path: z.string().min(1).describe("Target .rekix.svg file path"),
-  name: z.string().min(1).describe("Keyframes name, e.g. spin, fadeUp"),
-  keyframes: z.string().optional().describe("Keyframe body, e.g. '0%{opacity:0}100%{opacity:1}' (required when creating)"),
+  name: z.string().min(1).optional().describe("Keyframes name (defaults to preset)"),
+  keyframes: z.string().optional().describe("Keyframe body, e.g. '0%{opacity:0}100%{opacity:1}'"),
   animations: z.array(AnimateTargetSchema).optional().describe("Target animation rules to add/update"),
   remove: z.boolean().default(false).describe("Remove the keyframes and referencing rules"),
+  preset: z.enum(ANIMATION_PRESET_NAMES).optional().describe("Preset: fadeIn, fadeUp, popIn, spin, drawPath, etc."),
+  staggerMs: z.number().min(0).max(60000).optional().describe("Added per-target delay (idx * staggerMs)"),
 });
 export type AnimateInput = z.infer<typeof AnimateSchema>;
 
@@ -205,10 +218,17 @@ function assertCanvasBounds(width: number, height: number, fps: number, duration
 export async function handleCreate(input: z.input<typeof CreateSchema>): Promise<ToolResult> {
   try {
     const safePath = resolveSafePath(input.path);
-    const width = input.width ?? 800;
-    const height = input.height ?? 600;
-    const background = (input.background ?? "#ffffff").trim();
-    if (background.length === 0) throw new Error("rekix_create failed: background must not be empty.");
+    const aspectDims = input.aspect ? (ASPECT_PRESETS[input.aspect] ?? undefined) : undefined;
+    const paletteSpec = input.palette ? (PALETTES[input.palette] ?? undefined) : undefined;
+    const width = input.width ?? aspectDims?.width ?? 800;
+    const height = input.height ?? aspectDims?.height ?? 600;
+    let background: string;
+    if (input.background !== undefined) {
+      background = input.background.trim();
+      if (background.length === 0) throw new Error("rekix_create failed: background must not be empty.");
+    } else {
+      background = paletteSpec?.bg ?? "#ffffff";
+    }
     assertSafeAttrValue("fill", background);
     const fps = input.fps ?? 30;
     const durationMs = input.durationMs ?? 2000;
@@ -218,6 +238,7 @@ export async function handleCreate(input: z.input<typeof CreateSchema>): Promise
       background,
       fps,
       durationMs,
+      defsSvg: paletteSpec?.defsSvg ?? "",
     });
     assertNoScript(svg);
     await atomicWriteFile(safePath, svg);
@@ -230,6 +251,20 @@ export async function handleCreate(input: z.input<typeof CreateSchema>): Promise
       background,
       fps,
       durationMs,
+      ...(input.palette && paletteSpec
+        ? {
+            palette: {
+              name: input.palette,
+              bg: paletteSpec.bg,
+              surface: paletteSpec.surface,
+              text: paletteSpec.text,
+              muted: paletteSpec.muted,
+              accent: paletteSpec.accent,
+              accentAlt: paletteSpec.accentAlt,
+              gradients: paletteSpec.gradients,
+            },
+          }
+        : {}),
       ...previewField(),
     });
   } catch (e) {
@@ -727,10 +762,24 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
   }
   try {
     assertNoScript(raw);
-    if (!ID_RE.test(input.name)) {
-      throw new Error(`rekix_animate failed: invalid keyframes name '${input.name}'. Use /^[a-zA-Z_][a-zA-Z0-9_-]*$/.`);
+    const animName = input.name ?? input.preset;
+    if (!animName) {
+      return errText("rekix_animate failed: provide 'name' or 'preset' (e.g. name:'fadeUp' or preset:'fadeUp').");
+    }
+    if (!ID_RE.test(animName)) {
+      throw new Error(`rekix_animate failed: invalid keyframes name '${animName}'. Use /^[a-zA-Z_][a-zA-Z0-9_-]*$/.`);
     }
     if (input.keyframes) assertNoScript(input.keyframes);
+    const presetSpec = input.preset
+      ? (ANIMATION_PRESETS[input.preset as AnimationPresetName] ?? undefined)
+      : undefined;
+    if (input.preset && !presetSpec) {
+      return errText(`rekix_animate failed: unknown preset '${input.preset}'.`);
+    }
+    const staggerMs = input.staggerMs ?? 0;
+    if (!Number.isFinite(staggerMs) || staggerMs < 0 || staggerMs > 60000) {
+      return errText("rekix_animate failed: staggerMs must be in [0, 60000].");
+    }
     const doc = loadXmlDoc(raw);
     ensureRekixSkeleton(doc);
     const styleEl = getElById(doc, "rekix-anim");
@@ -759,22 +808,23 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
     };
 
     if (input.remove) {
-      css = removeKeyframesBlock(css, input.name);
-      css = removeRulesReferencing(css, input.name);
+      css = removeKeyframesBlock(css, animName);
+      css = removeRulesReferencing(css, animName);
       await persist(css);
-      return okText({ ok: true, path: safePath, removed: input.name, ...previewField() });
+      return okText({ ok: true, path: safePath, removed: animName, ...previewField() });
     }
 
-    const existing = parseAnimationsList(css).find((a) => a.name === input.name);
+    const existing = parseAnimationsList(css).find((a) => a.name === animName);
     let body = (input.keyframes ?? "").trim();
     if (body.startsWith("@keyframes")) {
       const inner = body.indexOf("{");
       const last = body.lastIndexOf("}");
       if (inner >= 0 && last > inner) body = body.slice(inner + 1, last).trim();
     }
+    if (!body && presetSpec) body = presetSpec.keyframes;
     if (!body && !existing) {
       return errText(
-        `rekix_animate failed: keyframes body is required to create '@keyframes ${input.name}'. Provide keyframes like '0%{opacity:0}100%{opacity:1}'.`,
+        `rekix_animate failed: keyframes body is required to create '@keyframes ${animName}'. Provide keyframes like '0%{opacity:0}100%{opacity:1}' or use preset.`,
       );
     }
     if (body) {
@@ -789,11 +839,20 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
       ) {
         throw new Error("Rejected: unsupported CSS in keyframes.");
       }
-      css = removeKeyframesBlock(css, input.name);
-      css = `${css}\n@keyframes ${input.name} { ${body} }`.trim();
+      // Only rewrite when creating or when an explicit body was supplied.
+      // Preset default must not clobber an existing custom block on re-use.
+      const explicitBody = (input.keyframes ?? "").trim().length > 0;
+      if (!existing || explicitBody) {
+        css = removeKeyframesBlock(css, animName);
+        css = `${css}\n@keyframes ${animName} { ${body} }`.trim();
+      }
     }
 
-    for (const t of input.animations ?? []) {
+    const STROKEABLE = new Set(["path", "line", "polyline", "polygon", "circle", "ellipse", "rect"]);
+    const targets = input.animations ?? [];
+    for (let idx = 0; idx < targets.length; idx++) {
+      const t = targets[idx] as (typeof targets)[number];
+      if (!t) continue;
       const target = getElById(doc, t.id);
       if (!target) throw new Error(`rekix_animate failed: target '#${t.id}' not found.`);
       if (PROTECTED_IDS.has(t.id)) {
@@ -804,21 +863,43 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
       if (t.direction !== undefined) assertSafeCssValue("direction", t.direction);
       if (t.fill !== undefined) assertSafeCssValue("fill", t.fill);
       if (typeof t.iterations === "string") assertSafeCssValue("iterations", t.iterations);
-      const dur = t.durationMs ?? 1000;
-      const delay = t.delayMs ?? 0;
-      const easing = t.easing ?? "ease";
-      const iter = t.iterations ?? 1;
+      const dur = t.durationMs ?? presetSpec?.durationMs ?? 1000;
+      const baseDelay = t.delayMs ?? 0;
+      const extra = staggerMs > 0 ? idx * staggerMs : 0;
+      const delay = baseDelay + extra;
+      if (!Number.isFinite(delay) || delay < 0 || delay > 600000) {
+        return errText(`rekix_animate failed: effective delay ${delay}ms for '#${t.id}' exceeds [0, 600000].`);
+      }
+      const easing = t.easing ?? presetSpec?.easing ?? "ease";
+      const iter = t.iterations ?? presetSpec?.iterations ?? 1;
       const iterStr = typeof iter === "number" ? String(iter) : iter;
-      const dir = t.direction ?? "normal";
-      const fill = t.fill ?? "both";
-      const origin = t.transformOrigin ?? "center";
-      const value = `${input.name} ${dur}ms ${easing} ${delay}ms ${iterStr} ${dir} ${fill}`;
+      const dir = t.direction ?? presetSpec?.direction ?? "normal";
+      const fill = t.fill ?? presetSpec?.fill ?? "both";
+      const origin = t.transformOrigin ?? presetSpec?.transformOrigin ?? "center";
+      if (presetSpec?.prepareDrawPath) {
+        const tag = (target.tagName ?? "").toLowerCase();
+        if (STROKEABLE.has(tag)) {
+          if (!target.hasAttribute("pathLength")) target.setAttribute("pathLength", "1");
+          if (!target.hasAttribute("stroke-dasharray")) target.setAttribute("stroke-dasharray", "1");
+          else if ((target.getAttribute("stroke-dasharray") ?? "").trim().length === 0) {
+            target.setAttribute("stroke-dasharray", "1");
+          }
+        }
+      }
+      const value = `${animName} ${dur}ms ${easing} ${delay}ms ${iterStr} ${dir} ${fill}`;
       css = upsertIdRule(css, t.id, value, origin);
     }
 
     await persist(css);
 
-    return okText({ ok: true, path: safePath, name: input.name, targets: (input.animations ?? []).map((t) => t.id), ...previewField() });
+    return okText({
+      ok: true,
+      path: safePath,
+      name: animName,
+      targets: targets.map((t) => t.id),
+      ...(input.preset ? { preset: input.preset } : {}),
+      ...previewField(),
+    });
   } catch (e) {
     return errText(`rekix_animate failed: ${e instanceof Error ? e.message : String(e)}`);
   }
