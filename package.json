@@ -1,7 +1,7 @@
 {
   "name": "rekix-mcp",
-  "version": "0.3.0",
-  "description": "Local headless 2D SVG vector design and animation MCP server for coding agents - draw, animate, and export vectors locally with no cloud",
+  "version": "0.3.1",
+  "description": "Local headless 2D vector, motion, and procedural audio MCP server for coding agents - draw, animate, synthesize sound, and export locally with no cloud",
   "license": "MIT",
   "publishConfig": {
     "access": "public"
@@ -10,7 +10,7 @@
     "bun": ">=1.2.0"
   },
   "author": "Nadeesha Fernando <itsme@nadeeshafdo.dev>",
-  "homepage": "https://github.com/nadeeshafdo/rekix#readme",
+  "homepage": "https://rekix.nadeeshafdo.dev",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/nadeeshafdo/rekix.git"
@@ -34,7 +34,15 @@
     "headless",
     "bun",
     "resvg",
-    "ffmpeg"
+    "ffmpeg",
+    "motion-graphics",
+    "audio",
+    "dsp",
+    "synth",
+    "sfx",
+    "wav",
+    "mp3",
+    "mp4"
   ],
   "type": "module",
   "bin": {
