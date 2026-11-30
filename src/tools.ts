@@ -53,6 +53,8 @@ import {
   exportSvgClean,
 } from "./export.js";
 import { getPreviewUrl, setCurrentSvg } from "./preview.js";
+import { applyAlignOp, applyStackOp } from "./layout.js";
+import { lintCanvas } from "./lint.js";
 
 // ---------- Zod schemas ----------
 
@@ -108,6 +110,22 @@ export const PatchOpSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("setDefs"),
     defsSvg: z.string().describe("Raw SVG markup to place inside <defs id='rekix-defs'>"),
+  }),
+  z.object({
+    op: z.literal("align"),
+    ids: z.array(z.string().min(1)).min(1).describe("Ids to align"),
+    mode: z.enum(["left", "center", "right", "top", "middle", "bottom", "center-canvas"]).describe("Align mode"),
+    relativeTo: z.enum(["canvas", "selection"]).default("selection").describe("Reference box"),
+    margin: z.number().min(0).max(2048).default(0).describe("Canvas margin px"),
+  }),
+  z.object({
+    op: z.literal("stack"),
+    ids: z.array(z.string().min(1)).min(1).describe("Ids to stack in order"),
+    direction: z.enum(["row", "column"]).default("column").describe("Stack axis"),
+    gap: z.number().min(-1000).max(2048).default(16).describe("Gap px between boxes"),
+    alignItems: z.enum(["start", "center", "end", "none"]).default("none").describe("Cross-axis align"),
+    x: z.number().optional().describe("Start x anchor"),
+    y: z.number().optional().describe("Start y anchor"),
   }),
 ]);
 export type PatchOp = z.infer<typeof PatchOpSchema>;
@@ -320,6 +338,13 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
     };
     if (tree) out["tree"] = parsed.nodesTree;
     if (includeRaw) out["raw"] = raw;
+    try {
+      const lintDoc = loadXmlDoc(stripDebugOverlay(raw));
+      const warnings = lintCanvas(lintDoc, parsed, nodes);
+      if (warnings.length > 0) out["warnings"] = warnings;
+    } catch {
+      // lint is advisory only, never fail read
+    }
     return okText(out);
   } catch (e) {
     return errText(`rekix_read failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -532,6 +557,23 @@ export async function handlePatch(input: z.input<typeof PatchSchema>): Promise<T
         const defs = getElById(doc, "rekix-defs");
         if (!defs) throw new Error("rekix_patch setDefs failed: #rekix-defs not found.");
         defs.innerHTML = op.defsSvg;
+      } else if (op.op === "align") {
+        const dims = parseDims(doc);
+        applyAlignOp(doc, dims.width, dims.height, {
+          ids: op.ids,
+          mode: op.mode,
+          relativeTo: op.relativeTo,
+          margin: op.margin,
+        });
+      } else if (op.op === "stack") {
+        applyStackOp(doc, {
+          ids: op.ids,
+          direction: op.direction,
+          gap: op.gap,
+          alignItems: op.alignItems,
+          x: op.x,
+          y: op.y,
+        });
       }
     }
 
@@ -1064,10 +1106,17 @@ export async function handleInspect(input: z.input<typeof InspectSchema>): Promi
     } else {
       return errText(`rekix_inspect failed at timeMs=${timeMs}: ${chromeMissingMessage()}`);
     }
-    const summary =
+    let summary =
       `Preview ${parsed.width}x${parsed.height} (scale ${effScale}) at t=${timeMs}ms via ${renderer}${note}. ` +
       `${parsed.nodesFlat.length} nodes, ${parsed.animations.length} keyframes. ` +
       `${showGrid ? "grid on. " : ""}${showIds ? "ids on." : ""}`.trim();
+    try {
+      const lintDoc = loadXmlDoc(clean);
+      const warnings = lintCanvas(lintDoc, parsed);
+      if (warnings.length > 0) summary += `\nWarnings: ${warnings.join("; ")}`;
+    } catch {
+      // lint advisory only
+    }
     return {
       content: [
         { type: "image", data: png.toString("base64"), mimeType: "image/png" },

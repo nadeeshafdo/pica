@@ -52,6 +52,47 @@ export function unionBboxes(boxes: Bbox[]): Bbox {
   return { x: minX, y: minY, w: Math.max(0, maxX - minX), h: Math.max(0, maxY - minY) };
 }
 
+export function parseTranslate(transform: string | undefined): { dx: number; dy: number } {
+  if (!transform) return { dx: 0, dy: 0 };
+  let dx = 0;
+  let dy = 0;
+  try {
+    const txRe = /translateX\s*\(\s*([^)]+)\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = txRe.exec(transform)) !== null) {
+      const n = Number.parseFloat((m[1] ?? "").trim());
+      if (Number.isFinite(n)) dx += n;
+    }
+    const tyRe = /translateY\s*\(\s*([^)]+)\)/g;
+    while ((m = tyRe.exec(transform)) !== null) {
+      const n = Number.parseFloat((m[1] ?? "").trim());
+      if (Number.isFinite(n)) dy += n;
+    }
+    const tRe = /translate\s*\(\s*([^)]+)\)/g;
+    while ((m = tRe.exec(transform)) !== null) {
+      const inner = (m[1] ?? "").trim();
+      if (!inner) continue;
+      const parts = inner.split(/[\s,]+/).filter((p) => p.length > 0);
+      const nx = Number.parseFloat(parts[0] ?? "");
+      if (Number.isFinite(nx)) dx += nx;
+      if (parts.length > 1) {
+        const ny = Number.parseFloat(parts[1] ?? "");
+        if (Number.isFinite(ny)) dy += ny;
+      }
+    }
+  } catch {
+    // ignore malformed transform cleanly, never throw
+  }
+  if (!Number.isFinite(dx)) dx = 0;
+  if (!Number.isFinite(dy)) dy = 0;
+  return { dx, dy };
+}
+
+export function offsetBbox(b: Bbox, dx: number, dy: number): Bbox {
+  if (b.w <= 0 && b.h <= 0) return { x: 0, y: 0, w: 0, h: 0 };
+  return { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h };
+}
+
 /**
  * Tokenize an SVG path `d` attribute into commands and numbers.
  * Numbers follow SVG grammar (optional sign, decimals, exponents).
