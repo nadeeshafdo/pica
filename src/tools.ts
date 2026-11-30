@@ -46,15 +46,30 @@ import {
 import {
   assertSafeFfmpegOutPath,
   exportAnimated,
+  exportAnimatedMp4WithAudio,
+  exportMp3,
   exportPng,
   exportPngAtTime,
   exportStaticRaster,
   exportStaticRasterAtTime,
   exportSvgClean,
+  exportWav,
 } from "./export.js";
 import { getPreviewUrl, setCurrentSvg } from "./preview.js";
 import { applyAlignOp, applyStackOp } from "./layout.js";
 import { lintCanvas } from "./lint.js";
+import {
+  SFX_PRESET_NAMES,
+  assertSafeAudioClipPath,
+  hasAudibleAudio,
+  parseAudioTimeline,
+  renderAudioTimeline,
+  summarizeAudioTimeline,
+  timelineDurationMs,
+  validateTimeline,
+  writeAudioTimeline,
+  type AudioTimeline,
+} from "./audio.js";
 
 // ---------- Zod schemas ----------
 
@@ -181,15 +196,122 @@ export type InspectInput = z.infer<typeof InspectSchema>;
 
 export const ExportSchema = z.object({
   path: z.string().min(1).describe("Input .rekix.svg file path"),
-  format: z.enum(["svg", "png", "jpg", "jpeg", "webp", "mp4"]).describe("Output format"),
+  format: z.enum(["svg", "png", "jpg", "jpeg", "webp", "mp4", "wav", "mp3"]).describe("Output format"),
   outPath: z.string().min(1).describe("Output file path"),
   scale: z.number().positive().max(4).default(1).describe("Render scale factor"),
-  quality: z.number().min(0).max(100).default(90).describe("Quality for jpg/webp/mp4 (0-100)"),
+  quality: z.number().min(0).max(100).default(90).describe("Quality for jpg/webp/mp4/mp3 (0-100)"),
   fps: z.number().positive().max(120).optional().describe("FPS for animated export (defaults to file meta)"),
   animated: z.boolean().default(false).describe("For webp: true = animated via Chromium, false = static frame"),
   timeMs: z.number().min(0).default(0).describe("Static frame timestamp in ms. When > 0 requires Chromium; animated docs use Chromium at timeMs for accurate state."),
+  includeAudio: z.boolean().default(true).describe("Mux audio stem into mp4 when present"),
 });
 export type ExportInput = z.infer<typeof ExportSchema>;
+
+export const AudioSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("add-track"),
+    path: z.string().min(1).describe("Target .rekix.svg path"),
+    trackId: z.string().min(1).describe("Track id"),
+    name: z.string().optional().describe("Track label"),
+    gain: z.number().min(0).max(2).optional().describe("Track gain"),
+    pan: z.number().min(-1).max(1).optional().describe("Stereo pan"),
+    muted: z.boolean().optional().describe("Mute flag"),
+  }),
+  z.object({
+    action: z.literal("add-sfx"),
+    path: z.string().min(1).describe("Target .rekix.svg path"),
+    trackId: z.string().optional().describe("Track id (auto sfx)"),
+    eventId: z.string().optional().describe("Event id (auto)"),
+    preset: z.enum(SFX_PRESET_NAMES).describe("SFX preset"),
+    startMs: z.number().min(0).max(600000).optional().describe("Start ms"),
+    beat: z.number().min(0).max(4096).optional().describe("Beat position"),
+    durationMs: z.number().min(1).max(600000).optional().describe("Duration ms"),
+    gain: z.number().min(0).max(2).optional().describe("Event gain"),
+    pitch: z.number().min(0.25).max(4).optional().describe("Pitch mult"),
+    seed: z.number().int().optional().describe("Deterministic seed"),
+  }),
+  z.object({
+    action: z.literal("add-synth"),
+    path: z.string().min(1).describe("Target .rekix.svg path"),
+    trackId: z.string().optional().describe("Track id (auto synth)"),
+    eventId: z.string().optional().describe("Event id (auto)"),
+    waveform: z.enum(["sine", "square", "saw", "triangle", "noise"]).describe("Oscillator"),
+    freqHz: z.number().min(20).max(20000).describe("Start freq"),
+    endFreqHz: z.number().min(20).max(20000).optional().describe("End freq glide"),
+    startMs: z.number().min(0).max(600000).optional().describe("Start ms"),
+    beat: z.number().min(0).max(4096).optional().describe("Beat position"),
+    durationMs: z.number().min(1).max(600000).describe("Duration ms"),
+    gain: z.number().min(0).max(2).optional().describe("Event gain"),
+    adsr: z
+      .object({
+        attackMs: z.number().min(0).max(600000),
+        decayMs: z.number().min(0).max(600000),
+        sustain: z.number().min(0).max(1),
+        releaseMs: z.number().min(0).max(600000),
+      })
+      .optional()
+      .describe("ADSR envelope"),
+    filter: z
+      .object({
+        type: z.enum(["lowpass", "highpass", "bandpass"]),
+        cutoffHz: z.number().min(20).max(20000),
+        endCutoffHz: z.number().min(20).max(20000).optional(),
+        q: z.number().min(0.5).max(12).optional(),
+      })
+      .optional()
+      .describe("Biquad filter sweep"),
+    delay: z
+      .object({
+        timeMs: z.number().min(0).max(600000),
+        feedback: z.number().min(0).max(0.85),
+        mix: z.number().min(0).max(1),
+      })
+      .optional()
+      .describe("Delay send"),
+    seed: z.number().int().optional().describe("Deterministic seed"),
+  }),
+  z.object({
+    action: z.literal("add-clip"),
+    path: z.string().min(1).describe("Target .rekix.svg path"),
+    trackId: z.string().optional().describe("Track id (auto clips)"),
+    eventId: z.string().optional().describe("Event id (auto)"),
+    clipPath: z.string().min(1).describe("Local audio clip path"),
+    startMs: z.number().min(0).max(600000).optional().describe("Start ms"),
+    beat: z.number().min(0).max(4096).optional().describe("Beat position"),
+    trimStartMs: z.number().min(0).max(600000).optional().describe("Trim start ms"),
+    durationMs: z.number().min(1).max(600000).optional().describe("Duration ms"),
+    gain: z.number().min(0).max(2).optional().describe("Event gain"),
+    fadeInMs: z.number().min(0).max(600000).optional().describe("Fade in ms"),
+    fadeOutMs: z.number().min(0).max(600000).optional().describe("Fade out ms"),
+  }),
+  z.object({
+    action: z.literal("remove"),
+    path: z.string().min(1).describe("Target .rekix.svg path"),
+    trackId: z.string().optional().describe("Track to remove"),
+    eventId: z.string().optional().describe("Event to remove"),
+    clearAll: z.boolean().optional().describe("Remove all audio"),
+  }),
+  z.object({
+    action: z.literal("mix"),
+    path: z.string().min(1).describe("Target .rekix.svg path"),
+    bpm: z.number().min(20).max(300).optional().describe("Beats per minute"),
+    masterGain: z.number().min(0).max(2).optional().describe("Master gain"),
+    sampleRate: z.number().int().min(8000).max(48000).optional().describe("Sample rate"),
+    trackId: z.string().optional().describe("Track to tweak"),
+    gain: z.number().min(0).max(2).optional().describe("Track gain"),
+    pan: z.number().min(-1).max(1).optional().describe("Track pan"),
+    muted: z.boolean().optional().describe("Mute flag"),
+  }),
+  z.object({
+    action: z.literal("preview-info"),
+    path: z.string().min(1).describe("Target .rekix.svg path"),
+  }),
+  z.object({
+    action: z.literal("info"),
+    path: z.string().min(1).describe("Target .rekix.svg path"),
+  }),
+]);
+export type AudioInput = z.infer<typeof AudioSchema>;
 
 // ---------- MCP content helper ----------
 
@@ -345,14 +467,30 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
     } catch {
       // lint is advisory only, never fail read
     }
+    try {
+      const audioDoc = loadXmlDoc(stripDebugOverlay(raw));
+      const timeline = parseAudioTimeline(audioDoc);
+      if (timeline && timeline.tracks.length > 0) {
+        const summary = summarizeAudioTimeline(timeline);
+        if (summary.eventCount > 0) {
+          out["audio"] = {
+            trackCount: summary.trackCount,
+            eventCount: summary.eventCount,
+            durationMs: summary.durationMs,
+          };
+        }
+      }
+    } catch {
+      // audio summary advisory only
+    }
     return okText(out);
   } catch (e) {
     return errText(`rekix_read failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
-const PROTECTED_IDS = new Set(["rekix-meta", "rekix-defs", "rekix-anim", "rekix-bg", "rekix-root", "rekix-debug-overlay"]);
-const UPDATE_PROTECTED_IDS = new Set(["rekix-meta", "rekix-defs", "rekix-anim", "rekix-root", "rekix-debug-overlay"]);
+const PROTECTED_IDS = new Set(["rekix-meta", "rekix-defs", "rekix-anim", "rekix-bg", "rekix-root", "rekix-debug-overlay", "rekix-audio"]);
+const UPDATE_PROTECTED_IDS = new Set(["rekix-meta", "rekix-defs", "rekix-anim", "rekix-root", "rekix-debug-overlay", "rekix-audio"]);
 const SAFE_BG_ATTRS = new Set(["fill", "opacity", "fill-opacity"]);
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -947,6 +1085,236 @@ export async function handleAnimate(input: z.input<typeof AnimateSchema>): Promi
   }
 }
 
+const MAX_AUDIO_MS = 600000;
+
+export async function handleAudio(input: z.input<typeof AudioSchema>): Promise<ToolResult> {
+  let safePath: string;
+  try {
+    safePath = resolveSafePath((input as { path: string }).path);
+  } catch (e) {
+    return errText(`rekix_audio failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  let raw: string;
+  try {
+    raw = await Bun.file(safePath).text();
+  } catch {
+    return errText(`rekix_audio failed: file not found: ${safePath}. Create it first with rekix_create.`);
+  }
+  try {
+    assertNoScript(raw);
+    const doc = loadXmlDoc(raw);
+    ensureRekixSkeleton(doc);
+    const action = (input as { action: string }).action;
+
+    const ensureTimeline = (): AudioTimeline => {
+      const existing = parseAudioTimeline(doc);
+      if (existing) return existing;
+      return { version: 1, sampleRate: 44100, masterGain: 0.9, tracks: [] };
+    };
+    const ensureTrack = (t: AudioTimeline, id: string): { id: string; gain: number; pan: number; muted: boolean; events: never[] } & Record<string, unknown> => {
+      let tr = t.tracks.find((x) => x.id === id);
+      if (!tr) {
+        tr = { id, gain: 1, pan: 0, muted: false, events: [] };
+        t.tracks.push(tr);
+      }
+      return tr as unknown as { id: string; gain: number; pan: number; muted: boolean; events: never[] } & Record<string, unknown>;
+    };
+    const resolveStartMs = (t: AudioTimeline, startMs: number | undefined, beat: number | undefined): number => {
+      if (beat !== undefined) {
+        if (t.bpm === undefined) throw new Error("rekix_audio failed: beat requires bpm set via mix first.");
+        if (!Number.isFinite(beat) || beat < 0 || beat > 4096) throw new Error("rekix_audio failed: beat out of range.");
+        return Math.round((beat * 60000) / (t.bpm as number));
+      }
+      return startMs ?? 0;
+    };
+    const newEventId = (t: AudioTimeline, trackId: string, hint?: string): string => {
+      if (hint) {
+        if (!ID_RE.test(hint)) throw new Error(`rekix_audio failed: invalid event id '${hint}'.`);
+        for (const tr of t.tracks) {
+          if (tr.events.some((e) => e.id === hint)) throw new Error(`rekix_audio failed: event '${hint}' already exists.`);
+        }
+        return hint;
+      }
+      let n = 1;
+      for (const tr of t.tracks) n += tr.events.length;
+      let id = `ev-${trackId}-${n}`;
+      while (t.tracks.some((tr) => tr.events.some((e) => e.id === id))) {
+        n += 1;
+        id = `ev-${trackId}-${n}`;
+      }
+      return id;
+    };
+
+    if (action === "add-track") {
+      const a = input as Extract<z.input<typeof AudioSchema>, { action: "add-track" }>;
+      if (!ID_RE.test(a.trackId)) throw new Error(`rekix_audio failed: invalid track id '${a.trackId}'.`);
+      const t = ensureTimeline();
+      let tr = t.tracks.find((x) => x.id === a.trackId);
+      if (!tr) {
+        tr = { id: a.trackId, name: a.name, gain: a.gain ?? 1, pan: a.pan ?? 0, muted: a.muted ?? false, events: [] };
+        t.tracks.push(tr);
+      } else {
+        if (a.name !== undefined) tr.name = a.name;
+        if (a.gain !== undefined) tr.gain = a.gain;
+        if (a.pan !== undefined) tr.pan = a.pan;
+        if (a.muted !== undefined) tr.muted = a.muted;
+      }
+      validateTimeline(t);
+      writeAudioTimeline(doc, t);
+    } else if (action === "add-sfx") {
+      const a = input as Extract<z.input<typeof AudioSchema>, { action: "add-sfx" }>;
+      const t = ensureTimeline();
+      const trackId = a.trackId ?? "sfx";
+      if (!ID_RE.test(trackId)) throw new Error(`rekix_audio failed: invalid track id '${trackId}'.`);
+      ensureTrack(t, trackId);
+      const startMs = resolveStartMs(t, a.startMs, a.beat);
+      if (startMs < 0 || startMs > MAX_AUDIO_MS) throw new Error("rekix_audio failed: startMs out of range.");
+      const eid = newEventId(t, trackId, a.eventId);
+      const tr = t.tracks.find((x) => x.id === trackId) as AudioTimeline["tracks"][number];
+      tr.events.push({
+        id: eid,
+        kind: "sfx",
+        preset: a.preset,
+        startMs,
+        ...(a.durationMs !== undefined ? { durationMs: a.durationMs } : {}),
+        ...(a.gain !== undefined ? { gain: a.gain } : {}),
+        ...(a.pitch !== undefined ? { pitch: a.pitch } : {}),
+        ...(a.seed !== undefined ? { seed: a.seed } : {}),
+      });
+      validateTimeline(t);
+      writeAudioTimeline(doc, t);
+    } else if (action === "add-synth") {
+      const a = input as Extract<z.input<typeof AudioSchema>, { action: "add-synth" }>;
+      const t = ensureTimeline();
+      const trackId = a.trackId ?? "synth";
+      if (!ID_RE.test(trackId)) throw new Error(`rekix_audio failed: invalid track id '${trackId}'.`);
+      ensureTrack(t, trackId);
+      const startMs = resolveStartMs(t, a.startMs, a.beat);
+      const eid = newEventId(t, trackId, a.eventId);
+      const tr = t.tracks.find((x) => x.id === trackId) as AudioTimeline["tracks"][number];
+      tr.events.push({
+        id: eid,
+        kind: "synth",
+        waveform: a.waveform,
+        freqHz: a.freqHz,
+        ...(a.endFreqHz !== undefined ? { endFreqHz: a.endFreqHz } : {}),
+        startMs,
+        durationMs: a.durationMs,
+        ...(a.gain !== undefined ? { gain: a.gain } : {}),
+        ...(a.adsr !== undefined ? { adsr: a.adsr } : {}),
+        ...(a.filter !== undefined ? { filter: a.filter } : {}),
+        ...(a.delay !== undefined ? { delay: a.delay } : {}),
+        ...(a.seed !== undefined ? { seed: a.seed } : {}),
+      });
+      validateTimeline(t);
+      writeAudioTimeline(doc, t);
+    } else if (action === "add-clip") {
+      const a = input as Extract<z.input<typeof AudioSchema>, { action: "add-clip" }>;
+      assertSafeAudioClipPath(a.clipPath);
+      const t = ensureTimeline();
+      const trackId = a.trackId ?? "clips";
+      if (!ID_RE.test(trackId)) throw new Error(`rekix_audio failed: invalid track id '${trackId}'.`);
+      ensureTrack(t, trackId);
+      const startMs = resolveStartMs(t, a.startMs, a.beat);
+      const eid = newEventId(t, trackId, a.eventId);
+      const tr = t.tracks.find((x) => x.id === trackId) as AudioTimeline["tracks"][number];
+      tr.events.push({
+        id: eid,
+        kind: "clip",
+        path: a.clipPath,
+        startMs,
+        ...(a.trimStartMs !== undefined ? { trimStartMs: a.trimStartMs } : {}),
+        ...(a.durationMs !== undefined ? { durationMs: a.durationMs } : {}),
+        ...(a.gain !== undefined ? { gain: a.gain } : {}),
+        ...(a.fadeInMs !== undefined ? { fadeInMs: a.fadeInMs } : {}),
+        ...(a.fadeOutMs !== undefined ? { fadeOutMs: a.fadeOutMs } : {}),
+      });
+      validateTimeline(t);
+      writeAudioTimeline(doc, t);
+    } else if (action === "remove") {
+      const a = input as Extract<z.input<typeof AudioSchema>, { action: "remove" }>;
+      if (a.clearAll) {
+        const el = getElById(doc, "rekix-audio");
+        el?.remove();
+      } else if (a.eventId) {
+        const t = parseAudioTimeline(doc);
+        if (!t) throw new Error("rekix_audio failed: no audio to remove from.");
+        let found = false;
+        const scope = a.trackId ? t.tracks.filter((x) => x.id === a.trackId) : t.tracks;
+        if (a.trackId && scope.length === 0) throw new Error(`rekix_audio failed: track '${a.trackId}' not found.`);
+        for (const tr of scope) {
+          const idx = tr.events.findIndex((e) => e.id === a.eventId);
+          if (idx >= 0) {
+            tr.events.splice(idx, 1);
+            found = true;
+          }
+        }
+        if (!found) throw new Error(`rekix_audio failed: event '${a.eventId}' not found.`);
+        validateTimeline(t);
+        writeAudioTimeline(doc, t);
+      } else if (a.trackId) {
+        const t = parseAudioTimeline(doc);
+        if (!t) throw new Error("rekix_audio failed: no audio to remove from.");
+        const idx = t.tracks.findIndex((x) => x.id === a.trackId);
+        if (idx < 0) throw new Error(`rekix_audio failed: track '${a.trackId}' not found.`);
+        t.tracks.splice(idx, 1);
+        if (t.tracks.length === 0) {
+          const el = getElById(doc, "rekix-audio");
+          el?.remove();
+        } else {
+          validateTimeline(t);
+          writeAudioTimeline(doc, t);
+        }
+      } else {
+        throw new Error("rekix_audio failed: remove needs trackId, eventId, or clearAll.");
+      }
+    } else if (action === "mix") {
+      const a = input as Extract<z.input<typeof AudioSchema>, { action: "mix" }>;
+      const t = ensureTimeline();
+      if (a.bpm !== undefined) t.bpm = a.bpm;
+      if (a.masterGain !== undefined) t.masterGain = a.masterGain;
+      if (a.sampleRate !== undefined) t.sampleRate = a.sampleRate;
+      if (a.trackId) {
+        const tr = t.tracks.find((x) => x.id === a.trackId);
+        if (!tr) throw new Error(`rekix_audio failed: track '${a.trackId}' not found.`);
+        if (a.gain !== undefined) tr.gain = a.gain;
+        if (a.pan !== undefined) tr.pan = a.pan;
+        if (a.muted !== undefined) tr.muted = a.muted;
+      }
+      validateTimeline(t);
+      writeAudioTimeline(doc, t);
+    } else if (action === "preview-info" || action === "info") {
+      const t = parseAudioTimeline(doc);
+      if (!t || !hasAudibleAudio(t)) {
+        return okText({ ok: true, path: safePath, hasAudio: false, ...previewField() });
+      }
+      const summary = summarizeAudioTimeline(t);
+      let peakDb = -96;
+      try {
+        const rendered = await renderAudioTimeline(t, timelineDurationMs(t));
+        peakDb = rendered.peakDb;
+      } catch {
+        peakDb = -96;
+      }
+      return okText({ ok: true, path: safePath, hasAudio: true, peakDb, ...summary, ...previewField() });
+    } else {
+      throw new Error(`rekix_audio failed: unknown action '${action}'.`);
+    }
+
+    const out = serializeDoc(doc);
+    assertNoScript(out);
+    assertWellFormedXml(out);
+    assertSafeSvgTree(loadXmlDoc(out));
+    await atomicWriteFile(safePath, out);
+    setCurrentSvg(safePath, out);
+    const t = parseAudioTimeline(loadXmlDoc(out));
+    const summary = t ? summarizeAudioTimeline(t) : null;
+    return okText({ ok: true, path: safePath, action, ...(summary ? summary : { trackCount: 0, eventCount: 0 }), ...previewField() });
+  } catch (e) {
+    return errText(`rekix_audio failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
 export async function handleConfigure(input: z.input<typeof ConfigureSchema>): Promise<ToolResult> {
   let safePath: string;
   try {
@@ -1224,7 +1592,41 @@ export async function handleExport(input: z.input<typeof ExportSchema>): Promise
     }
     const fps = input.fps ?? parsed.meta.fps ?? 30;
     const durationMs = parsed.meta.durationMs ?? 2000;
+    if (input.format === "wav") {
+      try {
+        await exportWav(clean, durationMs, safeOut);
+      } catch (e) {
+        return errText(`rekix_export failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      return okText({ ok: true, format: "wav", outPath: safeOut, durationMs });
+    }
+    if (input.format === "mp3") {
+      if (!ffmpegExists()) {
+        return errText("rekix_export failed: ffmpeg not found in PATH. Install ffmpeg for mp3 encoding.");
+      }
+      try {
+        await exportMp3(clean, durationMs, safeOut, quality);
+      } catch (e) {
+        return errText(`rekix_export failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      return okText({ ok: true, format: "mp3", outPath: safeOut, durationMs, quality });
+    }
     if (input.format === "mp4") {
+      const includeAudio = input.includeAudio ?? true;
+      let withAudio = false;
+      if (includeAudio) {
+        try {
+          const audioDoc = loadXmlDoc(clean);
+          const timeline = parseAudioTimeline(audioDoc);
+          withAudio = !!timeline && hasAudibleAudio(timeline);
+        } catch {
+          withAudio = false;
+        }
+      }
+      if (withAudio) {
+        await exportAnimatedMp4WithAudio(clean, parsed.width, parsed.height, safeOut, fps, durationMs, scale, quality);
+        return okText({ ok: true, format: "mp4", outPath: safeOut, width: w, height: h, fps, durationMs, hasAudio: true });
+      }
       await exportAnimated(clean, parsed.width, parsed.height, safeOut, "mp4", fps, durationMs, scale, quality);
       return okText({ ok: true, format: "mp4", outPath: safeOut, width: w, height: h, fps, durationMs });
     }

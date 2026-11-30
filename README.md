@@ -200,7 +200,8 @@ Renders a PNG preview and returns an MCP image block plus a short text summary f
 
 - `rekix://presets/animations` (`application/json`): animation preset defaults.
 - `rekix://presets/palettes` (`application/json`): aspect dims + palette tokens (no raw `defsSvg`).
-- `rekix://guide/design-principles` (`text/markdown`): hierarchy, margins, contrast, layout, motion, verification.
+- `rekix://presets/audio` (`application/json`): 8 SFX presets, synth waveforms, usage.
+- `rekix://guide/design-principles` (`text/markdown`): hierarchy, margins, contrast, layout, motion, audio, verification.
 
 ### MCP Prompts
 
@@ -209,17 +210,29 @@ Renders a PNG preview and returns an MCP image block plus a short text summary f
 - `explainer-slide` (`heading?, points?, palette?`): stacked points with staggered `fadeUp`.
 - `animated-diagram` (`topic?, nodes?, palette?`): `drawPath` connectors + staggered `popIn`.
 
+### `rekix_audio`
+Deterministic pure-TS audio timeline stored in `<metadata id="rekix-audio">` (created lazily, never base64). External clips by local path only, confined by `REKIX_ROOT`.
+
+- `add-track`: `{ trackId, name?, gain?, pan?, muted? }`
+- `add-sfx`: `{ trackId? (auto sfx), eventId?, preset: whoosh|pop|click|riser|impact|chime|subDrop|ambientPad, startMs?|beat?, durationMs?, gain?, pitch?, seed? }`
+- `add-synth`: `{ trackId? (auto synth), waveform, freqHz, endFreqHz?, startMs?|beat?, durationMs, adsr?, filter?, delay? }`
+- `add-clip`: `{ trackId? (auto clips), clipPath (.wav/.mp3/.ogg/.m4a/.flac), startMs?|beat?, trimStartMs?, durationMs?, fadeInMs?, fadeOutMs? }`
+- `remove`: `{ trackId?, eventId?, clearAll? }`
+- `mix`: `{ bpm?, masterGain?, sampleRate?, trackId?, gain?, pan?, muted? }`
+- `preview-info`/`info`: summary + `peakDb`, `hasAudio`.
+
 ### `rekix_export`
-Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding.
+Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding. `wav` is pure TS; `mp3` needs `ffmpeg`; `mp4` muxes AAC audio when `#rekix-audio` is audible.
 
 - `path` (string, required): Input `.rekix.svg` file path.
-- `format` (`"svg" | "png" | "jpg" | "jpeg" | "webp" | "mp4"`, required): Output format.
+- `format` (`"svg" | "png" | "jpg" | "jpeg" | "webp" | "mp4" | "wav" | "mp3"`, required): Output format.
 - `outPath` (string, required): Destination file path (parent directories are created automatically). Rejects `ffmpeg` flag-like (`-...`) and protocol (`://`) paths.
 - `scale` (number, default `1`, max `4`): Output scale multiplier.
-- `quality` (number, default `90`, `0-100`): Compression quality for JPG, WebP, and MP4 (`-crf` mapped, with `+faststart`).
+- `quality` (number, default `90`, `0-100`): Compression quality for JPG, WebP, MP4, MP3.
 - `fps` (number, optional): Override document FPS for animated exports.
 - `animated` (boolean, default `false`): Set `true` for animated WebP; MP4 is always animated.
 - `timeMs` (number, default `0`): Static frame timestamp in ms. When `> 0` requires Chromium; animated docs use Chromium at `timeMs` for accurate state even at `0`. Falls back to `resvg` for static docs at `0`.
+- `includeAudio` (boolean, default `true`): Mux audio stem into `mp4` when present.
 
 ## File Format (`.rekix.svg`)
 
@@ -244,6 +257,7 @@ When the MCP server starts, it opens an optional local preview server at `http:/
 - Checkerboard artboard with wheel zoom, drag pan, and fit-to-screen.
 - Live WebSocket reload on every `rekix_create`, `rekix_patch`, `rekix_animate`, and `rekix_configure` while preserving your current zoom and pan across patches. `/ws` upgrades require same-origin (`127.0.0.1` / `localhost`) or missing `Origin`.
 - Bottom timeline scrubber (Play/Pause + time slider) synced with `document.getAnimations()`.
+- Audio preview: `GET /audio` (WAV) + `GET /audio/peaks` (204 when silent). Viewer syncs play/pause, scrub, drift correction, loop, mute/volume, waveform overview.
 
 ## Environment Variables
 
