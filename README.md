@@ -145,15 +145,15 @@ Initializes a `.rekix.svg` canvas and broadcasts it to live preview clients. Res
 - `palette` (optional): Color theme - `fluent-dark`, `brutalist-mono`, `editorial-light`, `neon-dark`, `warm-paper`. Injects safe gradient `defs` and sets background.
 
 ### `rekix_read`
-Parses a `.rekix.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`. Response includes `previewUrl` when preview is active.
+Parses a `.rekix.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`. Includes advisory `warnings[]` (max 8, omitted when clean) for clip/overlap/tiny-font/contrast. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Input `.rekix.svg` file path.
-- `bboxMode` (`"fast" | "exact"`, default `"fast"`): `"fast"` computes geometry bboxes locally (shapes, full SVG path commands, group unions, `text-anchor` alignment); `"exact"` queries Chromium `getBBox()`.
+- `bboxMode` (`"fast" | "exact"`, default `"fast"`): `"fast"` computes geometry bboxes locally (shapes, full SVG path commands, group unions, `translate` offsets, `text-anchor` alignment); `"exact"` queries Chromium `getBBox()`.
 - `tree` (boolean, default `false`): Include nested node hierarchy alongside the flat list.
 - `includeRaw` (boolean, default `false`): Include raw SVG XML in the response.
 
 ### `rekix_patch`
-Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` event handlers, `javascript:` URLs, invalid XML, and cyclic group reorders. Response includes `previewUrl` when preview is active.
+Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` event handlers, `javascript:` URLs, invalid XML, and cyclic group reorders. Supports `align`/`stack` layout ops with `translate` merging. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Target `.rekix.svg` file path.
 - `ops` (array, min 1, required): Operations applied in order:
@@ -162,6 +162,8 @@ Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` 
   - `remove`: `{ op: "remove", id }`
   - `reorder`: `{ op: "reorder", id, parentId?, newIndex?, beforeId? }`
   - `setDefs`: `{ op: "setDefs", defsSvg }`
+  - `align`: `{ op: "align", ids, mode: "left"|"center"|"right"|"top"|"middle"|"bottom"|"center-canvas", relativeTo?, margin? }`
+  - `stack`: `{ op: "stack", ids, direction?, gap?, alignItems?, x?, y? }`
 
 ### `rekix_animate`
 Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style id="rekix-anim">`. Automatically emits `transform-box: fill-box` and `transform-origin` so rotations and scales anchor to the element instead of `(0, 0)`, and recalculates metadata `durationMs` from finite animations plus `baseDurationMs`. Animations with `iterations: "infinite"` do not stretch `durationMs`. Multiple animations stack as comma-separated `animation:` entries per `#id`; re-applying the same `@keyframes` name updates only that entry, and removing a name strips only its entry. Response includes `previewUrl` when preview is active.
@@ -185,7 +187,7 @@ Updates canvas-level properties on an existing `.rekix.svg` file and notifies li
 - `durationMs` (int, optional): Timeline duration in milliseconds. Sets `baseDurationMs` and recalculates `durationMs`.
 
 ### `rekix_inspect`
-Renders a PNG preview and returns an MCP image block plus a short text summary for visual verification.
+Renders a PNG preview and returns an MCP image block plus a short text summary for visual verification. Appends `Warnings: ...` when layout lint finds issues (omitted when clean).
 
 - `path` (string, required): Input `.rekix.svg` file path.
 - `timeMs` (number, default `0`): Timestamp in milliseconds. Static designs at `timeMs = 0` render via `resvg`. Animated designs (and any `timeMs > 0`) render via headless Chromium CDP when available, falling back to static `resvg` at `timeMs = 0` if Chromium is absent.
@@ -193,6 +195,19 @@ Renders a PNG preview and returns an MCP image block plus a short text summary f
 - `showIds` (boolean, default `false`): Overlay temporary `#id` bounding boxes and labels (never saved to disk).
 - `scale` (number, default `1`, max `4`): Render scale factor.
 - `maxWidth` (int, default `1024`, max `8192`): Caps output PNG width so large canvases do not flood agent context windows.
+
+### MCP Resources (`rekix://...`)
+
+- `rekix://presets/animations` (`application/json`): animation preset defaults.
+- `rekix://presets/palettes` (`application/json`): aspect dims + palette tokens (no raw `defsSvg`).
+- `rekix://guide/design-principles` (`text/markdown`): hierarchy, margins, contrast, layout, motion, verification.
+
+### MCP Prompts
+
+- `logo-reveal` (`brand?, tagline?, palette?, aspect?`): logo mark + staggered text reveal.
+- `social-card` (`title?, subtitle?, badge?, palette?`): OG 1200x630 card, zero warnings.
+- `explainer-slide` (`heading?, points?, palette?`): stacked points with staggered `fadeUp`.
+- `animated-diagram` (`topic?, nodes?, palette?`): `drawPath` connectors + staggered `popIn`.
 
 ### `rekix_export`
 Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding.

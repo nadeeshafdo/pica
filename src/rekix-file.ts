@@ -1,7 +1,7 @@
 import { DOMParser } from "linkedom";
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { fastBbox, unionBboxes } from "./bbox.js";
+import { fastBbox, offsetBbox, parseTranslate, unionBboxes } from "./bbox.js";
 
 export const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -561,19 +561,22 @@ function textOfElement(el: Element, tag: string): string {
   return "";
 }
 
-function treeFromElement(el: Element): RekixNodeTree {
+function treeFromElement(el: Element, accDx = 0, accDy = 0): RekixNodeTree {
   const tag = (el.tagName ?? "unknown").toLowerCase();
   const attrs = attrsOf(el);
   const id = attrs["id"] ?? "";
+  const t = parseTranslate(attrs["transform"]);
+  const nextDx = accDx + t.dx;
+  const nextDy = accDy + t.dy;
   const children: RekixNodeTree[] = [];
   for (let i = 0; i < el.children.length; i++) {
     const c = el.children[i] as Element | undefined;
     if (!c) continue;
-    children.push(treeFromElement(c));
+    children.push(treeFromElement(c, nextDx, nextDy));
   }
   const bbox = CONTAINER_TAGS.has(tag)
     ? unionBboxes(children.map((c) => c.bbox))
-    : fastBbox(tag, attrs, textOfElement(el, tag));
+    : offsetBbox(fastBbox(tag, attrs, textOfElement(el, tag)), nextDx, nextDy);
   return { id, tag, attrs, bbox, children };
 }
 
