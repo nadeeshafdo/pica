@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
   AnimateSchema,
+  AudioSchema,
   ConfigureSchema,
   CreateSchema,
   ExportSchema,
@@ -9,6 +10,7 @@ import {
   PatchSchema,
   ReadSchema,
   handleAnimate,
+  handleAudio,
   handleConfigure,
   handleCreate,
   handleExport,
@@ -19,6 +21,7 @@ import {
 import {
   buildAnimatedDiagramPrompt,
   buildAnimationPresetsResource,
+  buildAudioPresetsResource,
   buildDesignPrinciplesGuide,
   buildExplainerSlidePrompt,
   buildLogoRevealPrompt,
@@ -27,7 +30,7 @@ import {
 } from "./guidance.js";
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: "rekix", version: "0.1.7" });
+  const server = new McpServer({ name: "rekix", version: "0.3.0" });
 
   server.registerTool(
     "rekix_create",
@@ -93,10 +96,20 @@ export function createServer(): McpServer {
     "rekix_export",
     {
       title: "Export asset",
-      description: "Export svg, png, jpg/jpeg, static webp, mp4, or animated webp. Static frames use resvg or timeMs capture via Chromium; animated exports use Chromium frames piped to ffmpeg.",
+      description: "Export svg, png, jpg/jpeg, static webp, mp4, animated webp, wav, or mp3. Muxes audio into mp4 when present.",
       inputSchema: ExportSchema,
     },
     async (args) => handleExport(args),
+  );
+
+  server.registerTool(
+    "rekix_audio",
+    {
+      title: "Audio engine",
+      description: "Manage timeline audio: add-track/sfx/synth/clip, mix, remove, preview-info. Renders deterministic WAV stems.",
+      inputSchema: AudioSchema,
+    },
+    async (args) => handleAudio(args),
   );
 
   server.registerResource(
@@ -123,6 +136,15 @@ export function createServer(): McpServer {
     { title: "Design principles", description: "Concise layout and contrast guide", mimeType: "text/markdown" },
     async (uri) => ({
       contents: [{ uri: uri.href, text: buildDesignPrinciplesGuide(), mimeType: "text/markdown" }],
+    }),
+  );
+
+  server.registerResource(
+    "audio-presets",
+    "rekix://presets/audio",
+    { title: "Audio presets", description: "SFX presets and synth usage", mimeType: "application/json" },
+    async (uri) => ({
+      contents: [{ uri: uri.href, text: buildAudioPresetsResource(), mimeType: "application/json" }],
     }),
   );
 

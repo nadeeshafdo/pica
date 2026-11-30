@@ -1,8 +1,12 @@
 import { dirname, isAbsolute, resolve } from "node:path";
-import { mkdir } from "node:fs/promises";
-import { atomicWriteFile, resolveSafePath, stripDebugOverlay } from "./rekix-file.js";
+import { lstatSync } from "node:fs";
+import { mkdir, mkdtemp, rename, rm, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { atomicWriteFile, loadXmlDoc, resolveSafePath, stripDebugOverlay } from "./rekix-file.js";
 import { renderPngBuffer } from "./render.js";
 import { captureFrames, screenshotAtTime } from "./chromium.js";
+import { encodeWavPcm16, hasAudibleAudio, parseAudioTimeline, renderAudioTimeline } from "./audio.js";
 
 async function readSvgClean(path: string): Promise<string> {
   const raw = await Bun.file(path).text();
@@ -82,7 +86,8 @@ async function runFfmpegWithPngInput(args: string[], png: Buffer, outPath: strin
     const exit = await proc.exited;
     const errText = await stderrPromise;
     if (exit !== 0) {
-      throw new Error(`ffmpeg exited with code ${exit}: ${errText.slice(0, 500)}`);
+      console.error(`[rekix] ffmpeg pipe failed: ${errText.slice(0, 500)}`);
+      throw new Error("ffmpeg encode failed.");
     }
   } finally {
     try {
@@ -271,7 +276,8 @@ export async function exportAnimated(
     const exit = await proc.exited;
     const errText = await stderrPromise;
     if (exit !== 0) {
-      throw new Error(`ffmpeg exited with code ${exit}: ${errText.slice(0, 800)}`);
+      console.error(`[rekix] ffmpeg animated failed: ${errText.slice(0, 500)}`);
+      throw new Error("ffmpeg animated encode failed.");
     }
   } catch (e) {
     try {
@@ -288,3 +294,164 @@ export async function exportAnimated(
     throw e;
   }
 }
+
+function isExpectedAudioTempDir(dir: string): boolean {
+  const base = basename(dir);
+  if (!base.startsWith("rekix-audio-") && !base.startsWith("rekix-mux-")) return false;
+  try {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+async function cleanupTempDir(dir: string | null): Promise<void> {
+  if (!dir || !isExpectedAudioTempDir(dir)) return;
+  try {
+    await rm(dir, { recursive: true, force: true });
+  } catch {
+    // ignore
+  }
+}
+
+export async function exportWav(svgText: string, durationMs: number, outPath: string): Promise<void> {
+  const safeOut = resolveSafePath(outPath);
+  assertSafeFfmpegOutPath(outPath, safeOut);
+  const doc = loadXmlDoc(stripDebugOverlay(svgText));
+  const timeline = parseAudioTimeline(doc);
+  if (!timeline || !hasAudibleAudio(timeline)) {
+    throw new Error("No audible audio: add tracks/events with rekix_audio first.");
+  }
+  const rendered = await renderAudioTimeline(timeline, durationMs);
+  const wav = encodeWavPcm16(rendered.left, rendered.right, rendered.sampleRate);
+  await atomicWriteFile(safeOut, wav);
+}
+
+export async function exportMp3(svgText: string, durationMs: number, outPath: string, quality = 90): Promise<void> {
+  const safeOut = resolveSafePath(outPath);
+  assertSafeFfmpegOutPath(outPath, safeOut);
+  const absOut = resolve(safeOut);
+  await ensureParentDir(safeOut);
+  const doc = loadXmlDoc(stripDebugOverlay(svgText));
+  const timeline = parseAudioTimeline(doc);
+  if (!timeline || !hasAudibleAudio(timeline)) {
+    throw new Error("No audible audio: add tracks/events with rekix_audio first.");
+  }
+  const rendered = await renderAudioTimeline(timeline, durationMs);
+  const wav = encodeWavPcm16(rendered.left, rendered.right, rendered.sampleRate);
+  let tmpDir: string | null = null;
+  try {
+    tmpDir = await mkdtemp(join(tmpdir(), "rekix-audio-"));
+    const tmpWav = join(tmpDir, "stem.wav");
+    await Bun.write(tmpWav, wav);
+    const q = Math.round(Math.min(100, Math.max(0, quality)));
+    const qa = String(Math.round(9 - (q / 100) * 9));
+    const tmpOut = join(tmpDir, "out.mp3");
+    const proc = Bun.spawn(
+      ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-i", tmpWav, "-c:a", "libmp3lame", "-q:a", qa, tmpOut],
+      { stdout: "ignore", stderr: "pipe" },
+    );
+    const errText = await drainStderr(proc);
+    const exit = await proc.exited;
+    if (exit !== 0) {
+      console.error(`[rekix] ffmpeg mp3 encode failed: ${errText.slice(0, 500)}`);
+      throw new Error("ffmpeg mp3 encode failed.");
+    }
+    await ensureParentDir(safeOut);
+    try {
+      await rename(tmpOut, absOut);
+    } catch {
+      const data = await Bun.file(tmpOut).arrayBuffer();
+      await atomicWriteFile(safeOut, new Uint8Array(data));
+      try {
+        await unlink(tmpOut);
+      } catch {
+        // ignore
+      }
+    }
+  } finally {
+    await cleanupTempDir(tmpDir);
+  }
+}
+
+export async function exportAnimatedMp4WithAudio(
+  svgText: string,
+  width: number,
+  height: number,
+  outPath: string,
+  fps: number,
+  durationMs: number,
+  scale: number,
+  quality: number,
+): Promise<void> {
+  const safeOut = resolveSafePath(outPath);
+  assertSafeFfmpegOutPath(outPath, safeOut);
+  const absOut = resolve(safeOut);
+  await ensureParentDir(safeOut);
+  let tmpDir: string | null = null;
+  try {
+    tmpDir = await mkdtemp(join(tmpdir(), "rekix-mux-"));
+    const tmpVideo = join(tmpDir, "video.mp4");
+    const tmpWav = join(tmpDir, "audio.wav");
+    await exportAnimated(svgText, width, height, tmpVideo, "mp4", fps, durationMs, scale, quality);
+    const doc = loadXmlDoc(stripDebugOverlay(svgText));
+    const timeline = parseAudioTimeline(doc);
+    if (!timeline || !hasAudibleAudio(timeline)) {
+      throw new Error("No audible audio for mux.");
+    }
+    const rendered = await renderAudioTimeline(timeline, durationMs);
+    const wav = encodeWavPcm16(rendered.left, rendered.right, rendered.sampleRate);
+    await Bun.write(tmpWav, wav);
+    const tmpOut = join(tmpDir, "muxed.mp4");
+    const proc = Bun.spawn(
+      [
+        "ffmpeg",
+        "-y",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        tmpVideo,
+        "-i",
+        tmpWav,
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+        "-shortest",
+        tmpOut,
+      ],
+      { stdout: "ignore", stderr: "pipe" },
+    );
+    const errText = await drainStderr(proc);
+    const exit = await proc.exited;
+    if (exit !== 0) {
+      console.error(`[rekix] ffmpeg mux failed: ${errText.slice(0, 500)}`);
+      throw new Error("ffmpeg mux failed.");
+    }
+    await ensureParentDir(safeOut);
+    try {
+      await rename(tmpOut, absOut);
+    } catch {
+      const data = await Bun.file(tmpOut).arrayBuffer();
+      await atomicWriteFile(safeOut, new Uint8Array(data));
+      try {
+        await unlink(tmpOut);
+      } catch {
+        // ignore
+      }
+    }
+  } finally {
+    await cleanupTempDir(tmpDir);
+  }
+}
+
+export { isExpectedAudioTempDir };

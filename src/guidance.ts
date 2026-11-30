@@ -1,4 +1,5 @@
 import { ANIMATION_PRESETS, ASPECT_PRESETS, PALETTES } from "./presets.js";
+import { SFX_PRESET_NAMES } from "./audio.js";
 
 export function buildAnimationPresetsResource(): string {
   const out: Record<string, { durationMs: number; easing: string; iterations: number | "infinite"; fill: string; transformOrigin: string; prepareDrawPath?: boolean }> = {};
@@ -69,12 +70,32 @@ export function buildDesignPrinciplesGuide(): string {
     "- Use `staggerMs` for sequential entrances.",
     "- Infinite loops (`float`, `pulse`, `spin`) never stretch duration.",
     "",
+    "## Audio",
+    "- Use `rekix_audio` presets (`whoosh`, `pop`, `riser`, `impact`, `chime`).",
+    "- Keep stems under timeline duration, verify `/audio` preview.",
+    "",
     "## Verification",
     "- Run `rekix_inspect` at t=0 and mid/end timestamps.",
     "- Fix `warnings[]` (`clip`, `overlap`, `tiny-font`, `contrast`).",
     "- Export PNG/WebP first, MP4 last.",
     "",
   ].join("\n");
+}
+
+export function buildAudioPresetsResource(): string {
+  return JSON.stringify(
+    {
+      sfxPresets: [...SFX_PRESET_NAMES],
+      waveforms: ["sine", "square", "saw", "triangle", "noise"],
+      usage: {
+        addSfx: "rekix_audio action add-sfx {preset, startMs|beat, durationMs?, gain?, pitch?, seed?}",
+        addSynth: "rekix_audio action add-synth {waveform, freqHz, endFreqHz?, durationMs, adsr?, filter?, delay?}",
+        addClip: "rekix_audio action add-clip {clipPath, startMs|beat, trimStartMs?, durationMs?, fadeInMs?, fadeOutMs?}",
+      },
+    },
+    null,
+    2,
+  );
 }
 
 export interface LogoRevealArgs {
