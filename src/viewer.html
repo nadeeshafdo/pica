@@ -65,6 +65,10 @@
   footer button:hover { background: #fafafa; }
   #scrub { flex: 1; }
   #status { font-size: 11px; color: #a1a1aa; }
+  #zoomlabel { font-size: 12px; color: #71717a; font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
+  #connstatus { font-size: 11px; color: #a1a1aa; }
+  #connstatus.on { color: #16a34a; }
+  #connstatus.off { color: #ca8a04; }
 </style>
 </head>
 <body>
@@ -72,6 +76,7 @@
   <h1>rekix preview</h1>
   <span id="filepath">waiting for file</span>
   <span style="flex:1"></span>
+  <span id="zoomlabel">100%</span>
   <button id="fit">Fit to screen</button>
 </header>
 <div id="stage">
@@ -83,6 +88,7 @@
   <button id="playpause">Pause</button>
   <input id="scrub" type="range" min="0" max="2000" value="0" step="1">
   <span id="timelabel">0 / 2000 ms</span>
+  <span id="connstatus" class="off">reconnecting</span>
   <span id="status"></span>
 </footer>
 <script>
@@ -95,6 +101,8 @@
   const fitBtn = document.getElementById('fit');
   const filepathEl = document.getElementById('filepath');
   const statusEl = document.getElementById('status');
+  const zoomlabel = document.getElementById('zoomlabel');
+  const connstatus = document.getElementById('connstatus');
 
   let scale = 1, tx = 40, ty = 40;
   let durationMs = 2000;
@@ -105,6 +113,7 @@
 
   function applyTransform() {
     artboard.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    if (zoomlabel) zoomlabel.textContent = `${Math.round(scale * 100)}%`;
   }
   function fit() {
     const r = viewport.getBoundingClientRect();
@@ -141,6 +150,7 @@
     applyTransform();
   });
   viewport.addEventListener('pointerup', () => { drag = null; viewport.classList.remove('dragging'); });
+  viewport.addEventListener('pointercancel', () => { drag = null; viewport.classList.remove('dragging'); });
   fitBtn.addEventListener('click', fit);
 
   function frameDoc() {
@@ -158,6 +168,15 @@
       try { return d.getAnimations(); } catch (e2) { return []; }
     }
   }
+  function seekTo(t) {
+    const c = Math.max(0, Math.min(Math.floor(t), durationMs));
+    const anims = allAnims();
+    anims.forEach((a) => { try { a.pause(); a.currentTime = c; } catch (e) {} });
+    playing = false;
+    playpause.textContent = 'Play';
+    scrub.value = String(c);
+    timelabel.textContent = `${c} / ${durationMs} ms`;
+  }
   playpause.addEventListener('click', () => {
     const anims = allAnims();
     playing = !playing;
@@ -165,24 +184,40 @@
     playpause.textContent = playing ? 'Pause' : 'Play';
   });
   scrub.addEventListener('input', () => {
-    const t = Number(scrub.value);
-    const anims = allAnims();
-    anims.forEach((a) => { try { a.pause(); a.currentTime = t; } catch (e) {} });
-    playing = false;
-    playpause.textContent = 'Play';
-    timelabel.textContent = `${t} / ${durationMs} ms`;
+    seekTo(Number(scrub.value));
+  });
+  document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      playpause.click();
+    } else if (e.key === '0') {
+      fit();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      seekTo(Number(scrub.value) - 50);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      seekTo(Number(scrub.value) + 50);
+    }
   });
 
   setInterval(() => {
     if (!playing) return;
     const anims = allAnims();
     if (anims.length === 0) return;
-    const t = anims[0].currentTime;
-    if (typeof t === 'number' && isFinite(t)) {
-      const c = Math.floor(t % (durationMs || 1));
-      scrub.value = String(c);
-      timelabel.textContent = `${c} / ${durationMs} ms`;
+    let best = -1;
+    for (const a of anims) {
+      try {
+        const t = a.currentTime;
+        if (typeof t === 'number' && isFinite(t) && t > best) best = t;
+      } catch (e) {}
     }
+    if (best < 0) return;
+    const c = Math.floor(best % (durationMs || 1));
+    scrub.value = String(c);
+    timelabel.textContent = `${c} / ${durationMs} ms`;
   }, 100);
 
   function parseSvgDims(svg) {
@@ -248,9 +283,24 @@
       frame.setAttribute('height', String(dims.h));
       frame.style.width = dims.w + 'px';
       frame.style.height = dims.h + 'px';
+      // Preserve a paused scrubber timestamp across reloads: replacing
+      // srcdoc destroys the iframe, so re-pause and restore currentTime
+      // on load instead of forcing playback from t=0.
+      const savedT = !playing ? Math.max(0, Math.min(Math.floor(Number(scrub.value) || 0), durationMs)) : 0;
+      const wasPaused = !playing;
+      frame.onload = wasPaused ? () => {
+        const anims = allAnims();
+        anims.forEach((a) => { try { a.pause(); a.currentTime = savedT; } catch (e) {} });
+        playing = false;
+        playpause.textContent = 'Play';
+        scrub.value = String(savedT);
+        timelabel.textContent = `${savedT} / ${durationMs} ms`;
+      } : null;
       frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:;"><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}svg{display:block}</style></head><body>' + text + '</body></html>';
-      playing = true;
-      playpause.textContent = 'Pause';
+      if (!wasPaused) {
+        playing = true;
+        playpause.textContent = 'Pause';
+      }
       // Only reset the camera on first load, path switch, or canvas resize.
       // Live patches preserve the user's zoom/pan.
       if (!fittedOnce || pathChanged || dimsChanged) {
@@ -266,17 +316,25 @@
     }
   }
 
+  function setConn(on) {
+    if (!connstatus) return;
+    connstatus.textContent = on ? 'connected' : 'reconnecting';
+    connstatus.classList.toggle('on', on);
+    connstatus.classList.toggle('off', !on);
+  }
+
   function connectWs() {
     let url = 'ws://' + location.host + '/ws';
     const ws = new WebSocket(url);
+    ws.onopen = () => setConn(true);
     ws.onmessage = (ev) => {
       try {
         const m = JSON.parse(ev.data);
         if (m.type === 'reload') load();
       } catch (e) { load(); }
     };
-    ws.onclose = () => setTimeout(connectWs, 1500);
-    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    ws.onclose = () => { setConn(false); setTimeout(connectWs, 1500); };
+    ws.onerror = () => { setConn(false); try { ws.close(); } catch (e) {} };
   }
 
   applyTransform();

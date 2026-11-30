@@ -255,6 +255,7 @@ export async function handleRead(input: z.input<typeof ReadSchema>): Promise<Too
       return errText(`rekix_read failed: file not found: ${safePath}. Create it first with rekix_create.`);
     }
     const parsed = parseRekix(raw);
+    setCurrentSvg(safePath, stripDebugOverlay(raw));
     let nodes = parsed.nodesFlat;
     if (bboxMode === "exact") {
       if (!findChromeBinary()) {
@@ -945,6 +946,7 @@ export async function handleInspect(input: z.input<typeof InspectSchema>): Promi
     assertCanvasBounds(parsed.width, parsed.height, parsed.meta.fps, parsed.meta.durationMs);
     const clean = stripDebugOverlay(raw);
     assertSafeSvgTree(loadXmlDoc(clean));
+    setCurrentSvg(safePath, clean);
     const animated = parsed.animations.length > 0;
     // Cap preview width so 4K canvases never flood agent context.
     const effScale = Math.max(
