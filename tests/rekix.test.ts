@@ -1,5 +1,6 @@
 import { describe, expect, test, afterAll } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,6 +8,8 @@ import {
   closeBrowser,
   ensureBrowser,
   findChromeBinary,
+  getBrowserPid,
+  getBrowserUserDir,
   getRenderedBboxesAtTime,
   isAllowedRequestUrl,
   screenshotAtTime,
@@ -48,6 +51,11 @@ function textOf(res: { content: Array<{ type: string; text?: string }> }): strin
   if (!first || first.type !== "text") throw new Error("expected text content");
   return (first as { text: string }).text;
 }
+
+// File-level guard: no test block may ever exit leaving Chromium running.
+afterAll(async () => {
+  await closeBrowser().catch(() => undefined);
+});
 
 describe("rekix end-to-end", () => {
   test("create -> patch -> animate -> read -> inspect -> exports", async () => {
@@ -1962,4 +1970,102 @@ describe("v0.1.6 preview and render", () => {
     expect(html).toContain("ArrowLeft");
     expect(html).toContain("ArrowRight");
   });
+});
+
+describe("v0.1.7 chromium cleanup", () => {
+  async function waitForPidGone(pid: number, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        process.kill(pid, 0);
+      } catch (e) {
+        if ((e as { code?: string })?.code === "ESRCH") return true;
+        throw e;
+      }
+      if (Date.now() >= deadline) return false;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
+  async function waitForGroupGone(pid: number, timeoutMs: number): Promise<boolean> {
+    if (process.platform === "win32") return true;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        process.kill(-pid, 0);
+      } catch (e) {
+        if ((e as { code?: string })?.code === "ESRCH") return true;
+        throw e;
+      }
+      if (Date.now() >= deadline) return false;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+
+  async function chromeTempDirs(): Promise<string[]> {
+    return (await readdir(tmpdir())).filter((n) => n.startsWith("rekix-chrome-"));
+  }
+
+  test("closeBrowser reaps the process group and removes the temp dir", async () => {
+    if (!findChromeBinary()) {
+      console.error("skip chromium cleanup test: chromium missing");
+      return;
+    }
+    const before = new Set(await chromeTempDirs());
+    await ensureBrowser();
+    const pid = getBrowserPid();
+    expect(pid).not.toBeNull();
+    const dir = getBrowserUserDir();
+    expect(dir).not.toBeNull();
+    await closeBrowser();
+    expect(getBrowserPid()).toBeNull();
+    expect(getBrowserUserDir()).toBeNull();
+    if (pid !== null) {
+      expect(await waitForPidGone(pid, 5000)).toBe(true);
+      expect(await waitForGroupGone(pid, 5000)).toBe(true);
+    }
+    const leaked = (await chromeTempDirs()).filter((n) => !before.has(n));
+    expect(leaked).toEqual([]);
+  }, 60000);
+
+  test("abrupt child exit kills the process group and deletes the temp dir", async () => {
+    if (!findChromeBinary()) {
+      console.error("skip chromium exit-handler test: chromium missing");
+      return;
+    }
+    const dir = await mkdtemp(join(tmpdir(), "rekix-childexit-"));
+    try {
+      const chromiumPath = new URL("../src/chromium.ts", import.meta.url).pathname;
+      const childPath = join(dir, "child.ts");
+      await Bun.write(
+        childPath,
+        `import { ensureBrowser, getBrowserPid, getBrowserUserDir } from ${JSON.stringify(chromiumPath)};\n` +
+          `await ensureBrowser();\n` +
+          `const pid = getBrowserPid();\n` +
+          `const userDir = getBrowserUserDir();\n` +
+          `if (pid === null || userDir === null) { console.error("child: browser did not start"); process.exit(2); }\n` +
+          `console.log("BROWSER_PID=" + pid);\n` +
+          `console.log("BROWSER_DIR=" + userDir);\n`,
+      );
+      const proc = Bun.spawnSync([process.execPath, childPath], { stdout: "pipe", stderr: "pipe" });
+      expect(proc.exitCode).toBe(0);
+      const out = proc.stdout.toString();
+      const pidLine = out.split("\n").find((l) => l.startsWith("BROWSER_PID="));
+      const dirLine = out.split("\n").find((l) => l.startsWith("BROWSER_DIR="));
+      if (!pidLine || !dirLine) {
+        console.error(`child output: ${out}\nchild stderr: ${proc.stderr.toString()}`);
+      }
+      expect(pidLine).toBeDefined();
+      expect(dirLine).toBeDefined();
+      const childPid = Number((pidLine as string).slice("BROWSER_PID=".length));
+      const childDir = (dirLine as string).slice("BROWSER_DIR=".length);
+      expect(Number.isFinite(childPid)).toBe(true);
+      expect(childDir.startsWith(join(tmpdir(), "rekix-chrome-"))).toBe(true);
+      expect(await waitForPidGone(childPid, 5000)).toBe(true);
+      expect(await waitForGroupGone(childPid, 5000)).toBe(true);
+      expect(existsSync(childDir)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 90000);
 });

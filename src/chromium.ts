@@ -1,14 +1,19 @@
-import { join } from "node:path";
+import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
-import { rmSync } from "node:fs";
+import { lstatSync, rmSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
 import { assertSafeSvgTree, isSafeDataUrl, loadXmlDoc, type Bbox } from "./rekix-file.js";
 
 const CHROME_CANDIDATES = ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable"];
 
 export function findChromeBinary(): string | null {
   const env = process.env["CHROME_PATH"] ?? process.env["CHROMIUM_PATH"];
-  if (env) return env;
+  if (env) {
+    // Trusted-operator override only; NUL bytes are never valid in paths.
+    if (env.includes(String.fromCharCode(0))) return null;
+    return env;
+  }
   const w = (Bun as unknown as { which?: (bin: string) => string | null }).which;
   if (typeof w === "function") {
     for (const c of CHROME_CANDIDATES) {
@@ -169,7 +174,8 @@ class CdpConn {
   }
 }
 
-let browserProc: ReturnType<typeof Bun.spawn> | null = null;
+let browserProc: ChildProcess | null = null;
+let browserPid: number | null = null;
 let browserConn: CdpConn | null = null;
 let pageSessionId: string | null = null;
 let pageTargetId: string | null = null;
@@ -179,7 +185,7 @@ let lastTouchMs = 0;
 const IDLE_MS = 30000;
 let starting: Promise<void> | null = null;
 let sigHooked = false;
-const activeStderrReaders = new Set<ReadableStreamDefaultReader<Uint8Array>>();
+const activeStderrDrains = new Set<() => void>();
 
 // Serialize all CDP page work so concurrent tool calls (e.g.
 // Promise.all([inspect(t=100), inspect(t=400)])) never race on the
@@ -197,7 +203,7 @@ function withCdpLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function removeUserDirSync(dir: string | null): void {
-  if (!dir) return;
+  if (!dir || !isExpectedChromeTempDir(dir)) return;
   try {
     rmSync(dir, { recursive: true, force: true });
   } catch {
@@ -205,31 +211,40 @@ function removeUserDirSync(dir: string | null): void {
   }
 }
 
+/**
+ * Gate temp-dir removal to the expected mkdtemp prefix and to real
+ * directories (never a symlink). Narrow the rm -rf blast radius so a
+ * swapped path can never widen deletion.
+ */
+function isExpectedChromeTempDir(dir: string): boolean {
+  if (basename(dir).startsWith("rekix-chrome-") !== true) return false;
+  try {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 function hookSignals(): void {
   if (sigHooked) return;
   sigHooked = true;
-  const cleanup = () => {
-    try {
-      if (idleTimer) clearTimeout(idleTimer);
-    } catch {
-      // ignore
-    }
-    try {
-      browserConn?.close();
-    } catch {
-      // ignore
-    }
-    try {
-      browserProc?.kill();
-    } catch {
-      // ignore
-    }
-    removeUserDirSync(browserUserDir);
+  // Synchronous-only exit cleanup. SIGINT/SIGTERM handling lives in the
+  // stdio entrypoint (src/index.ts); this module must not swallow signals
+  // or keep the process alive for library and test callers.
+  process.on("exit", () => {
+    const pid = browserPid;
+    const dir = browserUserDir;
+    const proc = browserProc;
+    browserPid = null;
     browserUserDir = null;
-  };
-  process.on("SIGINT", cleanup);
-  process.on("SIGTERM", cleanup);
-  process.on("exit", cleanup);
+    browserProc = null;
+    if (pid !== null && !isPidGroupGone(pid, proc)) {
+      killProcessTree(pid, "SIGKILL", proc);
+    }
+    removeUserDirSync(dir);
+  });
 }
 
 function touchIdle(): void {
@@ -248,76 +263,139 @@ function touchIdle(): void {
   }
 }
 
-type SpawnProc = ReturnType<typeof Bun.spawn>;
+type SpawnProc = ChildProcess;
 
-async function waitForProcExit(proc: SpawnProc, timeoutMs: number): Promise<boolean> {
-  let done = false;
+type KillableProc = Pick<ChildProcess, "kill">;
+
+/**
+ * Kill an entire Chromium process group. On POSIX the browser is spawned
+ * detached (pgid === pid), so signaling the negative pid reaches the
+ * browser, zygotes, renderers, GPU process, and crashpad together.
+ * Falls back to the single pid, then proc.kill(); ignores ESRCH.
+ */
+function killProcessTree(pid: number | undefined, signal: NodeJS.Signals | number, proc?: KillableProc | null): void {
+  if (typeof pid === "number" && Number.isInteger(pid) && pid > 1 && process.platform !== "win32") {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch (e) {
+      const code = (e as { code?: string } | null)?.code;
+      if (code === "ESRCH") {
+        // Entire group already reaped.
+        return;
+      }
+      // Group signal unsupported here: fall back to the single pid.
+      try {
+        process.kill(pid, signal);
+        return;
+      } catch {
+        // fall through to proc.kill() below
+      }
+    }
+  }
   try {
-    await Promise.race([
-      (async () => {
-        try {
-          await proc.exited;
-        } catch {
-          // exit still counts as done
-        }
-        done = true;
-      })(),
-      (async () => {
-        await new Promise((r) => setTimeout(r, timeoutMs));
-      })(),
-    ]);
+    proc?.kill(signal);
   } catch {
     // ignore
   }
-  return done;
+}
+
+/** True when no process group (POSIX) or browser child (Windows) remains. */
+function isPidGroupGone(pid: number | undefined, proc: SpawnProc | null): boolean {
+  if (pid === undefined) return true;
+  if (process.platform === "win32") {
+    return proc === null || proc.exitCode !== null || proc.signalCode !== null;
+  }
+  try {
+    process.kill(-pid, 0);
+    return false;
+  } catch (e) {
+    return (e as { code?: string } | null)?.code === "ESRCH";
+  }
+}
+
+async function waitForProcExit(proc: SpawnProc, timeoutMs: number): Promise<boolean> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return true;
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        proc.off("exit", onExit);
+      } catch {
+        // ignore
+      }
+      resolve(false);
+    }, timeoutMs);
+    const onExit = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(true);
+    };
+    try {
+      proc.once("exit", onExit);
+    } catch {
+      clearTimeout(timer);
+      resolve(proc.exitCode !== null || proc.signalCode !== null);
+    }
+  });
 }
 
 async function terminateProc(proc: SpawnProc | null): Promise<void> {
-  for (const r of [...activeStderrReaders]) {
+  for (const cleanup of [...activeStderrDrains]) {
+    activeStderrDrains.delete(cleanup);
     try {
-      await r.cancel();
+      cleanup();
     } catch {
       // ignore
     }
   }
   if (!proc) return;
-  try {
-    proc.kill();
-  } catch {
-    // ignore
-  }
+  killProcessTree(proc.pid, "SIGTERM", proc);
   const exited = await waitForProcExit(proc, 2000);
+  // Final sweep only when something may still be alive: skip the SIGKILL
+  // when our direct child reaped AND no group remains, so a reused
+  // pid/pgid can never be signaled.
+  const childReaped = proc.exitCode !== null || proc.signalCode !== null;
+  if (!childReaped || !isPidGroupGone(proc.pid, proc)) {
+    killProcessTree(proc.pid, "SIGKILL", proc);
+  }
   if (!exited) {
-    try {
-      (proc as unknown as { kill: (sig: string) => void }).kill("SIGKILL");
-    } catch {
-      // ignore
-    }
     await waitForProcExit(proc, 1000);
   }
 }
 
 async function removeDirWithRetry(dir: string | null): Promise<void> {
-  if (!dir) return;
+  if (!dir || !isExpectedChromeTempDir(dir)) return;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    // Re-gate every iteration so a swapped path can never enter rm -rf.
+    if (!isExpectedChromeTempDir(dir)) return;
+    try {
+      await rm(dir, { recursive: true, force: true });
+    } catch {
+      // fall through to existence check and retry
+    }
+    if (!dirStillPresent(dir)) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  // Re-gate the final sweep as well.
+  if (!isExpectedChromeTempDir(dir)) return;
   try {
     await rm(dir, { recursive: true, force: true });
   } catch {
-    // fall through to existence check and retry
+    // best effort; locked files already had 5 retries with backoff
   }
-  let stillExists = false;
+}
+
+/** Presence probe that never follows symlinks. */
+function dirStillPresent(dir: string): boolean {
   try {
-    const { stat } = await import("node:fs/promises");
-    await stat(dir);
-    stillExists = true;
+    lstatSync(dir);
+    return true;
   } catch {
-    stillExists = false;
-  }
-  if (!stillExists) return;
-  await new Promise((r) => setTimeout(r, 100));
-  try {
-    await rm(dir, { recursive: true, force: true });
-  } catch {
-    // ignore
+    return false;
   }
 }
 
@@ -348,6 +426,7 @@ export async function closeBrowser(): Promise<void> {
   }
   const proc = browserProc;
   browserProc = null;
+  browserPid = null;
   const dir = browserUserDir;
   browserUserDir = null;
   if (proc) {
@@ -358,77 +437,110 @@ export async function closeBrowser(): Promise<void> {
   }
 }
 
-async function readBrowserEndpoint(proc: ReturnType<typeof Bun.spawn>): Promise<string> {
+async function readBrowserEndpoint(proc: SpawnProc): Promise<string> {
   const stderr = proc.stderr;
-  if (!stderr || typeof stderr === "number") {
+  if (!stderr) {
     throw new Error("Failed to read Chromium stderr for DevTools endpoint.");
   }
-  const reader = (stderr as ReadableStream<Uint8Array>).getReader();
-  const dec = new TextDecoder();
-  let buf = "";
-  const deadline = Date.now() + 30000;
-  try {
-    while (Date.now() < deadline) {
-      const timeoutMs = Math.max(0, deadline - Date.now());
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const timeoutP = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("read timeout")), timeoutMs);
-      });
+  const errStream: NodeJS.ReadableStream = stderr;
+  return await new Promise<string>((resolve, reject) => {
+    const dec = new TextDecoder();
+    let buf = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
       try {
-        const { done, value } = await Promise.race([reader.read(), timeoutP]);
-        if (timer) clearTimeout(timer);
-        if (value) buf += dec.decode(value, { stream: true });
-        const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
-        if (m?.[1]) {
-          const endpoint = m[1];
+        errStream.off("data", onData);
+      } catch {
+        // ignore
+      }
+      reject(
+        new Error(
+          "Timed out waiting for Chromium DevTools endpoint. Is chromium installed and runnable? If the sandbox is restricted, set REKIX_CHROME_NO_SANDBOX=1.",
+        ),
+      );
+    }, 30000);
+    const cleanupListeners = (): void => {
+      clearTimeout(timer);
+      try {
+        proc.off("exit", onEarlyExit);
+      } catch {
+        // ignore
+      }
+      try {
+        proc.off("error", onSpawnError);
+      } catch {
+        // ignore
+      }
+    };
+    const onEarlyExit = (code: number | null, signal: string | null): void => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      try {
+        errStream.off("data", onData);
+      } catch {
+        // ignore
+      }
+      reject(new Error(`Chromium exited before publishing a DevTools endpoint (code ${String(code)}, signal ${String(signal)}).`));
+    };
+    const onSpawnError = (e: Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      try {
+        errStream.off("data", onData);
+      } catch {
+        // ignore
+      }
+      reject(new Error(`Failed to spawn Chromium: ${e instanceof Error ? e.message : String(e)}`));
+    };
+    const onData = (chunk: unknown): void => {
+      if (settled) return;
+      try {
+        buf += typeof chunk === "string" ? chunk : dec.decode(chunk as Uint8Array, { stream: true });
+      } catch {
+        // ignore undecodable chunk
+      }
+      if (buf.length > 65536) buf = buf.slice(-65536);
+      const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);
+      if (m?.[1]) {
+        const endpoint = m[1];
+        settled = true;
+        cleanupListeners();
+        // Keep draining stderr in the background so a full pipe never
+        // blocks Chromium; torn down by terminateProc or process exit.
+        function onProcExit(): void {
+          drainCleanup();
+          activeStderrDrains.delete(drainCleanup);
+        }
+        function drainCleanup(): void {
           try {
-            reader.releaseLock();
+            errStream.off("data", onData);
           } catch {
             // ignore
           }
           try {
-            const stream = stderr as unknown as ReadableStream<Uint8Array>;
-            void (async () => {
-              let bg: ReadableStreamDefaultReader<Uint8Array> | null = null;
-              try {
-                bg = stream.getReader();
-                activeStderrReaders.add(bg);
-                for (;;) {
-                  const res = await bg.read();
-                  if (res.done) break;
-                }
-              } catch {
-                // process exited or stream closed
-              } finally {
-                try {
-                  if (bg) {
-                    activeStderrReaders.delete(bg);
-                    bg.releaseLock();
-                  }
-                } catch {
-                  // ignore
-                }
-              }
-            })();
+            proc.off("exit", onProcExit);
           } catch {
-            // draining is best effort
+            // ignore
           }
-          return endpoint;
         }
-        if (done) break;
-      } catch {
-        if (timer) clearTimeout(timer);
-        break;
+        activeStderrDrains.add(drainCleanup);
+        if (proc.exitCode === null && proc.signalCode === null) {
+          proc.once("exit", onProcExit);
+        } else {
+          onProcExit();
+        }
+        resolve(endpoint);
       }
-    }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // ignore
-    }
-  }
-  throw new Error("Timed out waiting for Chromium DevTools endpoint. Is chromium installed and runnable? If the sandbox is restricted, set REKIX_CHROME_NO_SANDBOX=1.");
+    };
+    errStream.on("data", onData);
+    proc.once("exit", onEarlyExit);
+    proc.once("error", onSpawnError);
+  });
 }
 
 export function isAllowedRequestUrl(url: string): boolean {
@@ -505,11 +617,11 @@ async function startBrowser(): Promise<void> {
     let lastError: unknown = null;
     for (let attempt = 0; attempt < attempts.length; attempt++) {
       const args = attempts[attempt] as string[];
-      browserProc = Bun.spawn([bin, ...args], {
-        stdout: "ignore",
-        stderr: "pipe",
-        stdin: "ignore",
+      browserProc = spawn(bin, args, {
+        stdio: ["ignore", "ignore", "pipe"],
+        detached: process.platform !== "win32",
       });
+      browserPid = browserProc.pid ?? null;
       try {
         const endpoint = await readBrowserEndpoint(browserProc);
         browserConn = await CdpConn.connect(endpoint);
@@ -542,6 +654,7 @@ async function startBrowser(): Promise<void> {
         pageTargetId = null;
         const attemptProc = browserProc;
         browserProc = null;
+        browserPid = null;
         if (attemptProc) {
           await terminateProc(attemptProc).catch(() => undefined);
         }
@@ -570,6 +683,16 @@ async function startBrowser(): Promise<void> {
 export async function ensureBrowser(): Promise<void> {
   await startBrowser();
   touchIdle();
+}
+
+/** Current Chromium root PID, or null when no browser is running. */
+export function getBrowserPid(): number | null {
+  return browserPid;
+}
+
+/** Current Chromium user-data dir, or null when no browser is running. */
+export function getBrowserUserDir(): string | null {
+  return browserUserDir;
 }
 
 function htmlWrapper(svgText: string, w: number, h: number): string {

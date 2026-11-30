@@ -14,7 +14,7 @@ try {
 
 let shuttingDown = false;
 
-function shutdown(): void {
+async function shutdown(fromSignal?: NodeJS.Signals): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   try {
@@ -23,13 +23,28 @@ function shutdown(): void {
     // ignore
   }
   preview = null;
-  void closeBrowser().catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  try {
+    await Promise.race([
+      closeBrowser().catch(() => undefined),
+      new Promise((r) => {
+        timer = setTimeout(r, 3000);
+      }),
+    ]);
+  } catch {
+    // bounded cleanup: never hang shutdown
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (fromSignal === "SIGINT" || fromSignal === "SIGTERM") {
+    process.exit(0);
+  }
 }
 
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
-process.stdin.on("end", shutdown);
-process.stdin.on("close", shutdown);
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.stdin.on("end", () => void shutdown());
+process.stdin.on("close", () => void shutdown());
 
 void serveStdio(() => {
   // Each stdio session gets its own McpServer instance. The MCP discovery
