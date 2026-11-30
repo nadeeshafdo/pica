@@ -1,6 +1,6 @@
 {
   "name": "rekix-mcp",
-  "version": "0.1.7",
+  "version": "0.3.0",
   "description": "Local headless 2D SVG vector design and animation MCP server for coding agents - draw, animate, and export vectors locally with no cloud",
   "license": "MIT",
   "publishConfig": {

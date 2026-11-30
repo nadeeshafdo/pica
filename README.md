@@ -136,22 +136,24 @@ Open `http://127.0.0.1:4173` in your browser to watch live updates, then ask you
 Initializes a `.rekix.svg` canvas and broadcasts it to live preview clients. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Output `.rekix.svg` file path.
-- `width` (int, default `800`, max `8192`): Canvas width in pixels.
-- `height` (int, default `600`, max `8192`): Canvas height in pixels.
-- `background` (string, default `"#ffffff"`): Canvas background CSS color. Empty values are rejected.
+- `width` (int, optional, default `800`, max `8192`): Canvas width in pixels. Overrides `aspect`.
+- `height` (int, optional, default `600`, max `8192`): Canvas height in pixels. Overrides `aspect`.
+- `background` (string, optional, default `"#ffffff"`): Canvas background CSS color. Empty values are rejected. Overrides `palette`.
 - `fps` (number, default `30`, max `120`): Default frames per second for animated exports.
 - `durationMs` (int, default `2000`, max `600000`): Timeline duration in milliseconds.
+- `aspect` (optional): Size shortcut - `16:9` (1280x720), `9:16` (1080x1920), `1:1` (1080x1080), `og` (1200x630), `slide` (1920x1080), `icon` (512x512).
+- `palette` (optional): Color theme - `fluent-dark`, `brutalist-mono`, `editorial-light`, `neon-dark`, `warm-paper`. Injects safe gradient `defs` and sets background.
 
 ### `rekix_read`
-Parses a `.rekix.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`. Response includes `previewUrl` when preview is active.
+Parses a `.rekix.svg` file and returns canvas dimensions, metadata, animations, and element nodes with bounding boxes `{ x, y, w, h }`. Includes advisory `warnings[]` (max 8, omitted when clean) for clip/overlap/tiny-font/contrast. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Input `.rekix.svg` file path.
-- `bboxMode` (`"fast" | "exact"`, default `"fast"`): `"fast"` computes geometry bboxes locally (shapes, full SVG path commands, group unions, `text-anchor` alignment); `"exact"` queries Chromium `getBBox()`.
+- `bboxMode` (`"fast" | "exact"`, default `"fast"`): `"fast"` computes geometry bboxes locally (shapes, full SVG path commands, group unions, `translate` offsets, `text-anchor` alignment); `"exact"` queries Chromium `getBBox()`.
 - `tree` (boolean, default `false`): Include nested node hierarchy alongside the flat list.
 - `includeRaw` (boolean, default `false`): Include raw SVG XML in the response.
 
 ### `rekix_patch`
-Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` event handlers, `javascript:` URLs, invalid XML, and cyclic group reorders. Response includes `previewUrl` when preview is active.
+Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` event handlers, `javascript:` URLs, invalid XML, and cyclic group reorders. Supports `align`/`stack` layout ops with `translate` merging. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Target `.rekix.svg` file path.
 - `ops` (array, min 1, required): Operations applied in order:
@@ -160,14 +162,18 @@ Applies atomic batch DOM mutations by `#id`. Rejects `<script>` elements, `on*` 
   - `remove`: `{ op: "remove", id }`
   - `reorder`: `{ op: "reorder", id, parentId?, newIndex?, beforeId? }`
   - `setDefs`: `{ op: "setDefs", defsSvg }`
+  - `align`: `{ op: "align", ids, mode: "left"|"center"|"right"|"top"|"middle"|"bottom"|"center-canvas", relativeTo?, margin? }`
+  - `stack`: `{ op: "stack", ids, direction?, gap?, alignItems?, x?, y? }`
 
 ### `rekix_animate`
 Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style id="rekix-anim">`. Automatically emits `transform-box: fill-box` and `transform-origin` so rotations and scales anchor to the element instead of `(0, 0)`, and recalculates metadata `durationMs` from finite animations plus `baseDurationMs`. Animations with `iterations: "infinite"` do not stretch `durationMs`. Multiple animations stack as comma-separated `animation:` entries per `#id`; re-applying the same `@keyframes` name updates only that entry, and removing a name strips only its entry. Response includes `previewUrl` when preview is active.
 
 - `path` (string, required): Target `.rekix.svg` file path.
-- `name` (string, required): Keyframes identifier (e.g. `fadeUp`, `spin`).
-- `keyframes` (string, optional): CSS keyframe body (e.g. `"0%{opacity:0}100%{opacity:1}"`). Required when creating a new animation.
-- `animations` (array, optional): Target bindings `{ id, durationMs?, delayMs?, easing?, iterations?, direction?, fill?, transformOrigin? }`.
+- `name` (string, optional): Keyframes identifier (defaults to `preset`). Required unless `preset` is set.
+- `preset` (optional): Animation preset - `fadeIn`, `fadeOut`, `fadeUp`, `fadeDown`, `scaleIn`, `popIn`, `slideLeft`, `slideRight`, `clipReveal`, `drawPath`, `float`, `pulse`, `spin`, `crossfade`. Supplies keyframes and defaults.
+- `keyframes` (string, optional): CSS keyframe body (e.g. `"0%{opacity:0}100%{opacity:1}"`). Overrides preset body when set.
+- `animations` (array, optional): Target bindings `{ id, durationMs?, delayMs?, easing?, iterations?, direction?, fill?, transformOrigin? }`. Missing fields fall back to preset defaults.
+- `staggerMs` (number, optional, `0-60000`): Added per-target delay (`delayMs + idx * staggerMs`).
 - `remove` (boolean, default `false`): Delete the `@keyframes` block and surgically remove only matching entries from comma-separated `animation:` declarations.
 
 ### `rekix_configure`
@@ -181,7 +187,7 @@ Updates canvas-level properties on an existing `.rekix.svg` file and notifies li
 - `durationMs` (int, optional): Timeline duration in milliseconds. Sets `baseDurationMs` and recalculates `durationMs`.
 
 ### `rekix_inspect`
-Renders a PNG preview and returns an MCP image block plus a short text summary for visual verification.
+Renders a PNG preview and returns an MCP image block plus a short text summary for visual verification. Appends `Warnings: ...` when layout lint finds issues (omitted when clean).
 
 - `path` (string, required): Input `.rekix.svg` file path.
 - `timeMs` (number, default `0`): Timestamp in milliseconds. Static designs at `timeMs = 0` render via `resvg`. Animated designs (and any `timeMs > 0`) render via headless Chromium CDP when available, falling back to static `resvg` at `timeMs = 0` if Chromium is absent.
@@ -190,17 +196,43 @@ Renders a PNG preview and returns an MCP image block plus a short text summary f
 - `scale` (number, default `1`, max `4`): Render scale factor.
 - `maxWidth` (int, default `1024`, max `8192`): Caps output PNG width so large canvases do not flood agent context windows.
 
+### MCP Resources (`rekix://...`)
+
+- `rekix://presets/animations` (`application/json`): animation preset defaults.
+- `rekix://presets/palettes` (`application/json`): aspect dims + palette tokens (no raw `defsSvg`).
+- `rekix://presets/audio` (`application/json`): 8 SFX presets, synth waveforms, usage.
+- `rekix://guide/design-principles` (`text/markdown`): hierarchy, margins, contrast, layout, motion, audio, verification.
+
+### MCP Prompts
+
+- `logo-reveal` (`brand?, tagline?, palette?, aspect?`): logo mark + staggered text reveal.
+- `social-card` (`title?, subtitle?, badge?, palette?`): OG 1200x630 card, zero warnings.
+- `explainer-slide` (`heading?, points?, palette?`): stacked points with staggered `fadeUp`.
+- `animated-diagram` (`topic?, nodes?, palette?`): `drawPath` connectors + staggered `popIn`.
+
+### `rekix_audio`
+Deterministic pure-TS audio timeline stored in `<metadata id="rekix-audio">` (created lazily, never base64). External clips by local path only, confined by `REKIX_ROOT`.
+
+- `add-track`: `{ trackId, name?, gain?, pan?, muted? }`
+- `add-sfx`: `{ trackId? (auto sfx), eventId?, preset: whoosh|pop|click|riser|impact|chime|subDrop|ambientPad, startMs?|beat?, durationMs?, gain?, pitch?, seed? }`
+- `add-synth`: `{ trackId? (auto synth), waveform, freqHz, endFreqHz?, startMs?|beat?, durationMs, adsr?, filter?, delay? }`
+- `add-clip`: `{ trackId? (auto clips), clipPath (.wav/.mp3/.ogg/.m4a/.flac), startMs?|beat?, trimStartMs?, durationMs?, fadeInMs?, fadeOutMs? }`
+- `remove`: `{ trackId?, eventId?, clearAll? }`
+- `mix`: `{ bpm?, masterGain?, sampleRate?, trackId?, gain?, pan?, muted? }`
+- `preview-info`/`info`: summary + `peakDb`, `hasAudio`.
+
 ### `rekix_export`
-Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding.
+Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding. `wav` is pure TS; `mp3` needs `ffmpeg`; `mp4` muxes AAC audio when `#rekix-audio` is audible.
 
 - `path` (string, required): Input `.rekix.svg` file path.
-- `format` (`"svg" | "png" | "jpg" | "jpeg" | "webp" | "mp4"`, required): Output format.
+- `format` (`"svg" | "png" | "jpg" | "jpeg" | "webp" | "mp4" | "wav" | "mp3"`, required): Output format.
 - `outPath` (string, required): Destination file path (parent directories are created automatically). Rejects `ffmpeg` flag-like (`-...`) and protocol (`://`) paths.
 - `scale` (number, default `1`, max `4`): Output scale multiplier.
-- `quality` (number, default `90`, `0-100`): Compression quality for JPG, WebP, and MP4 (`-crf` mapped, with `+faststart`).
+- `quality` (number, default `90`, `0-100`): Compression quality for JPG, WebP, MP4, MP3.
 - `fps` (number, optional): Override document FPS for animated exports.
 - `animated` (boolean, default `false`): Set `true` for animated WebP; MP4 is always animated.
 - `timeMs` (number, default `0`): Static frame timestamp in ms. When `> 0` requires Chromium; animated docs use Chromium at `timeMs` for accurate state even at `0`. Falls back to `resvg` for static docs at `0`.
+- `includeAudio` (boolean, default `true`): Mux audio stem into `mp4` when present.
 
 ## File Format (`.rekix.svg`)
 
@@ -225,6 +257,7 @@ When the MCP server starts, it opens an optional local preview server at `http:/
 - Checkerboard artboard with wheel zoom, drag pan, and fit-to-screen.
 - Live WebSocket reload on every `rekix_create`, `rekix_patch`, `rekix_animate`, and `rekix_configure` while preserving your current zoom and pan across patches. `/ws` upgrades require same-origin (`127.0.0.1` / `localhost`) or missing `Origin`.
 - Bottom timeline scrubber (Play/Pause + time slider) synced with `document.getAnimations()`.
+- Audio preview: `GET /audio` (WAV) + `GET /audio/peaks` (204 when silent). Viewer syncs play/pause, scrub, drift correction, loop, mute/volume, waveform overview.
 
 ## Environment Variables
 

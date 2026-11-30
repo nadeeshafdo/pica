@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import { computeWaveformPeaks, encodeWavPcm16, hasAudibleAudio, parseAudioTimeline, renderAudioTimeline, timelineDurationMs } from "./audio.js";
+import { loadXmlDoc } from "./rekix-file.js";
 
 let lastSvgPath: string | null = null;
 let lastSvgText: string | null = null;
@@ -77,6 +79,36 @@ function isAllowedOrigin(origin: string | null, actualPort: number): boolean {
   return allowed.has(origin);
 }
 
+let cachedAudioKey: string | null = null;
+let cachedWav: Uint8Array | null = null;
+let cachedPeaks: number[] = [];
+let cachedAudioDurationMs = 0;
+
+async function getCachedAudio(): Promise<{ wav: Uint8Array; peaks: number[]; durationMs: number } | null> {
+  const text = lastSvgText;
+  if (!text) return null;
+  if (cachedAudioKey === text && cachedWav) {
+    return { wav: cachedWav, peaks: cachedPeaks, durationMs: cachedAudioDurationMs };
+  }
+  let timeline = null;
+  try {
+    const doc = loadXmlDoc(stripOverlaySafe(text));
+    timeline = parseAudioTimeline(doc);
+  } catch {
+    return null;
+  }
+  if (!timeline || !hasAudibleAudio(timeline)) return null;
+  const durationMs = timelineDurationMs(timeline);
+  const rendered = await renderAudioTimeline(timeline, durationMs);
+  const wav = encodeWavPcm16(rendered.left, rendered.right, rendered.sampleRate);
+  const peaks = computeWaveformPeaks(rendered.left, rendered.right, 120);
+  cachedAudioKey = text;
+  cachedWav = wav;
+  cachedPeaks = peaks;
+  cachedAudioDurationMs = rendered.durationMs;
+  return { wav, peaks, durationMs: rendered.durationMs };
+}
+
 export function startPreviewServer(): null | ReturnType<typeof Bun.serve> {
   const portRaw = process.env["REKIX_PORT"] ?? "4173";
   const port = Number.parseInt(portRaw, 10);
@@ -87,7 +119,7 @@ export function startPreviewServer(): null | ReturnType<typeof Bun.serve> {
     const html = await loadViewerHtml();
     c.header(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; frame-src 'self'; frame-ancestors 'none'",
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; frame-src 'self'; frame-ancestors 'none'",
     );
     return c.html(html);
   });
@@ -102,6 +134,32 @@ export function startPreviewServer(): null | ReturnType<typeof Bun.serve> {
     c.header("X-Rekix-Path", lastSvgPath ?? "");
     c.header("Cache-Control", "no-store");
     return c.text(lastSvgText, 200, { "Content-Type": "image/svg+xml" });
+  });
+  app.get("/audio", async (c) => {
+    if (!lastSvgText) return new Response(null, { status: 204 });
+    try {
+      const cached = await getCachedAudio();
+      if (!cached) return new Response(null, { status: 204 });
+      return new Response(cached.wav as unknown as BodyInit, {
+        status: 200,
+        headers: { "Content-Type": "audio/wav", "Cache-Control": "no-store" },
+      });
+    } catch (e) {
+      console.error(`[rekix] preview /audio failed: ${String(e)}`);
+      return c.text("Audio render failed.", 500);
+    }
+  });
+  app.get("/audio/peaks", async (c) => {
+    if (!lastSvgText) return new Response(null, { status: 204 });
+    try {
+      const cached = await getCachedAudio();
+      if (!cached) return new Response(null, { status: 204 });
+      c.header("Cache-Control", "no-store");
+      return c.json({ peaks: cached.peaks, durationMs: cached.durationMs });
+    } catch (e) {
+      console.error(`[rekix] preview /audio/peaks failed: ${String(e)}`);
+      return c.text("Audio peaks failed.", 500);
+    }
   });
 
   const serveWith = (listenPort: number) =>

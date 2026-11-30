@@ -69,6 +69,12 @@
   #connstatus { font-size: 11px; color: #a1a1aa; }
   #connstatus.on { color: #16a34a; }
   #connstatus.off { color: #ca8a04; }
+  #audioctl { display: none; align-items: center; gap: 8px; }
+  #audioctl.on { display: flex; }
+  #wave { display: none; height: 18px; align-items: flex-end; gap: 1px; min-width: 120px; }
+  #wave.on { display: flex; }
+  #wave i { display: block; width: 2px; background: #a1a1aa; border-radius: 1px; }
+  #vol { width: 80px; }
 </style>
 </head>
 <body>
@@ -88,6 +94,11 @@
   <button id="playpause">Pause</button>
   <input id="scrub" type="range" min="0" max="2000" value="0" step="1">
   <span id="timelabel">0 / 2000 ms</span>
+  <span id="audioctl">
+    <button id="mutebtn">Mute</button>
+    <input id="vol" type="range" min="0" max="100" value="90">
+  </span>
+  <span id="wave"></span>
   <span id="connstatus" class="off">reconnecting</span>
   <span id="status"></span>
 </footer>
@@ -110,6 +121,32 @@
   let currentPath = '';
   let lastW = 0, lastH = 0;
   let fittedOnce = false;
+  let audioEl = null;
+  let audioUrl = null;
+  let audioReady = false;
+  try {
+    audioEl = new Audio();
+    audioEl.preload = 'auto';
+    audioEl.loop = true;
+    audioEl.volume = 0.9;
+  } catch (e) { audioEl = null; }
+  const audioctl = document.getElementById('audioctl');
+  const mutebtn = document.getElementById('mutebtn');
+  const volEl = document.getElementById('vol');
+  const waveEl = document.getElementById('wave');
+  if (mutebtn && audioEl) {
+    mutebtn.addEventListener('click', () => {
+      try {
+        audioEl.muted = !audioEl.muted;
+        mutebtn.textContent = audioEl.muted ? 'Unmute' : 'Mute';
+      } catch (e) {}
+    });
+  }
+  if (volEl && audioEl) {
+    volEl.addEventListener('input', () => {
+      try { audioEl.volume = Math.max(0, Math.min(100, Number(volEl.value) || 0)) / 100; } catch (e) {}
+    });
+  }
 
   function applyTransform() {
     artboard.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
@@ -176,12 +213,26 @@
     playpause.textContent = 'Play';
     scrub.value = String(c);
     timelabel.textContent = `${c} / ${durationMs} ms`;
+    if (audioEl && audioReady) {
+      try { audioEl.pause(); audioEl.currentTime = c / 1000; } catch (e) {}
+    }
   }
   playpause.addEventListener('click', () => {
     const anims = allAnims();
     playing = !playing;
     anims.forEach((a) => { try { playing ? a.play() : a.pause(); } catch (e) {} });
     playpause.textContent = playing ? 'Pause' : 'Play';
+    if (audioEl && audioReady) {
+      try {
+        if (playing) {
+          try { audioEl.currentTime = Math.max(0, Math.min(Number(scrub.value) || 0, durationMs)) / 1000; } catch (e) {}
+          const p = audioEl.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } else {
+          audioEl.pause();
+        }
+      } catch (e) {}
+    }
   });
   scrub.addEventListener('input', () => {
     seekTo(Number(scrub.value));
@@ -218,6 +269,13 @@
     const c = Math.floor(best % (durationMs || 1));
     scrub.value = String(c);
     timelabel.textContent = `${c} / ${durationMs} ms`;
+    if (audioEl && audioReady) {
+      try {
+        const at = audioEl.currentTime * 1000;
+        const drift = c - (at % (durationMs || 1));
+        if (Math.abs(drift) > 33) audioEl.currentTime = c / 1000;
+      } catch (e) {}
+    }
   }, 100);
 
   function parseSvgDims(svg) {
@@ -248,6 +306,45 @@
     } catch (e) {
       return null;
     }
+  }
+
+  async function refreshAudio(savedT) {
+    try {
+      if (audioUrl) { try { URL.revokeObjectURL(audioUrl); } catch (e) {} audioUrl = null; }
+      audioReady = false;
+      if (audioctl) audioctl.classList.remove('on');
+      if (waveEl) { waveEl.classList.remove('on'); waveEl.innerHTML = ''; }
+      const pk = await fetch('/audio/peaks', { cache: 'no-store' });
+      if (pk.status === 204 || !pk.ok) return;
+      let pj = null;
+      try { pj = await pk.json(); } catch (e) { return; }
+      const peaks = (pj && pj.peaks) || [];
+      const res = await fetch('/audio', { cache: 'no-store' });
+      if (res.status === 204 || !res.ok) return;
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength < 44) return;
+      const blob = new Blob([buf], { type: 'audio/wav' });
+      audioUrl = URL.createObjectURL(blob);
+      if (audioEl) {
+        audioEl.src = audioUrl;
+        try { audioEl.currentTime = (savedT || 0) / 1000; } catch (e) {}
+        if (playing) {
+          try { const p = audioEl.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (e) {}
+        }
+        audioReady = true;
+      }
+      if (audioctl) audioctl.classList.add('on');
+      if (waveEl && peaks.length) {
+        waveEl.classList.add('on');
+        const frag = document.createDocumentFragment();
+        for (const v of peaks.slice(0, 120)) {
+          const bar = document.createElement('i');
+          bar.style.height = `${Math.max(2, Math.round(Math.max(0, Math.min(1, v)) * 18))}px`;
+          frag.appendChild(bar);
+        }
+        waveEl.appendChild(frag);
+      }
+    } catch (e) {}
   }
 
   async function load() {
@@ -295,12 +392,14 @@
         playpause.textContent = 'Play';
         scrub.value = String(savedT);
         timelabel.textContent = `${savedT} / ${durationMs} ms`;
+        if (audioEl && audioReady) { try { audioEl.pause(); audioEl.currentTime = savedT / 1000; } catch (e) {} }
       } : null;
       frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:;"><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}svg{display:block}</style></head><body>' + text + '</body></html>';
       if (!wasPaused) {
         playing = true;
         playpause.textContent = 'Pause';
       }
+      refreshAudio(savedT);
       // Only reset the camera on first load, path switch, or canvas resize.
       // Live patches preserve the user's zoom/pan.
       if (!fittedOnce || pathChanged || dimsChanged) {

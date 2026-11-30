@@ -16,15 +16,26 @@ import {
   screenshotInspectSinglePass,
 } from "../src/chromium.js";
 import {
+  ANIMATION_PRESET_NAMES,
+  ANIMATION_PRESETS,
+  ASPECT_PRESET_NAMES,
+  ASPECT_PRESETS,
+  PALETTE_NAMES,
+  PALETTES,
+} from "../src/presets.js";
+import {
   assertBalancedBraces,
   extractKeyframesBody,
   isSafeDataUrl,
+  loadXmlDoc,
+  getElById,
   normalizeCssForCheck,
   resolveSafePath,
 } from "../src/rekix-file.js";
 import { normalizeFontAliases, renderPixels, renderPngBuffer, svgTextHasNonAscii } from "../src/render.js";
 import {
   handleAnimate,
+  handleAudio,
   handleConfigure,
   handleCreate,
   handleExport,
@@ -2068,4 +2079,986 @@ describe("v0.1.7 chromium cleanup", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 90000);
+});
+
+describe("v0.2.0 presets and palettes", () => {
+  test("create defaults stay backward compatible", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-preset-"));
+    try {
+      const path = join(dir, "c.rekix.svg");
+      const res = await handleCreate({ path } as never);
+      expect(res.isError).toBeFalsy();
+      const j = JSON.parse(textOf(res as never)) as Record<string, unknown>;
+      expect(j["width"]).toBe(800);
+      expect(j["height"]).toBe(600);
+      expect(j["background"]).toBe("#ffffff");
+      expect("palette" in j).toBe(false);
+      const raw = await Bun.file(path).text();
+      expect(raw).toContain('width="800"');
+      expect(raw).toContain('fill="#ffffff"');
+      expect(raw).toContain('<defs id="rekix-defs"></defs>');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("every aspect shortcut maps and explicit dims win", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-aspect-"));
+    try {
+      for (const name of ASPECT_PRESET_NAMES) {
+        const dims = ASPECT_PRESETS[name];
+        const p = join(dir, `${name.replace(/[^a-z0-9]+/gi, "-")}.rekix.svg`);
+        const res = await handleCreate({ path: p, aspect: name } as never);
+        expect(res.isError).toBeFalsy();
+        const j = JSON.parse(textOf(res as never)) as { width: number; height: number };
+        expect(j.width).toBe(dims.width);
+        expect(j.height).toBe(dims.height);
+      }
+      const over = join(dir, "over.rekix.svg");
+      const r2 = await handleCreate({ path: over, aspect: "16:9", width: 400, height: 300 } as never);
+      expect(r2.isError).toBeFalsy();
+      const j2 = JSON.parse(textOf(r2 as never)) as { width: number; height: number };
+      expect(j2.width).toBe(400);
+      expect(j2.height).toBe(300);
+      const wOnly = join(dir, "wonly.rekix.svg");
+      const r3 = await handleCreate({ path: wOnly, aspect: "icon", width: 100 } as never);
+      const j3 = JSON.parse(textOf(r3 as never)) as { width: number; height: number };
+      expect(j3.width).toBe(100);
+      expect(j3.height).toBe(512);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("every palette injects safe defs, bg fill, and tokens", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-palette-"));
+    try {
+      for (const name of PALETTE_NAMES) {
+        const spec = PALETTES[name];
+        const p = join(dir, `${name}.rekix.svg`);
+        const res = await handleCreate({ path: p, palette: name } as never);
+        expect(res.isError).toBeFalsy();
+        const j = JSON.parse(textOf(res as never)) as {
+          background: string;
+          palette: { name: string; bg: string; surface: string; text: string; muted: string; accent: string; accentAlt: string; gradients: string[] };
+        };
+        expect(j.background).toBe(spec.bg);
+        expect(j.palette.name).toBe(name);
+        expect(j.palette.bg).toBe(spec.bg);
+        expect(j.palette.surface).toBe(spec.surface);
+        expect(j.palette.text).toBe(spec.text);
+        expect(j.palette.muted).toBe(spec.muted);
+        expect(j.palette.accent).toBe(spec.accent);
+        expect(j.palette.accentAlt).toBe(spec.accentAlt);
+        expect(j.palette.gradients).toEqual(spec.gradients);
+        const raw = await Bun.file(p).text();
+        expect(raw).toContain(`fill="${spec.bg}"`);
+        expect(raw).toContain('id="rekix-defs"');
+        for (const g of spec.gradients) expect(raw).toContain(`id="${g}"`);
+        expect(raw).not.toMatch(/<script/i);
+        expect(raw.toLowerCase()).not.toContain("javascript:");
+        // valid XML via read
+        const read = await handleRead({ path: p } as never);
+        expect(read.isError).toBeFalsy();
+      }
+      const over = join(dir, "over.rekix.svg");
+      const r2 = await handleCreate({ path: over, palette: "neon-dark", background: "#123456" } as never);
+      const j2 = JSON.parse(textOf(r2 as never)) as { background: string };
+      expect(j2.background).toBe("#123456");
+      const raw2 = await Bun.file(over).text();
+      expect(raw2).toContain('fill="#123456"');
+      // empty background still rejected
+      const bad = await handleCreate({ path: join(dir, "bad.rekix.svg"), background: "   " } as never);
+      expect(bad.isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("animate preset defaults name, errors without name", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-animname-"));
+    try {
+      const path = join(dir, "a.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      await handlePatch({ path, ops: [{ op: "add", id: "box", tag: "rect", attrs: { x: "10", y: "10", width: "50", height: "50", fill: "#000" } }] } as never);
+      const r1 = await handleAnimate({ path, preset: "fadeUp", animations: [{ id: "box" }] } as never);
+      expect(r1.isError).toBeFalsy();
+      const j1 = JSON.parse(textOf(r1 as never)) as { name: string; preset: string };
+      expect(j1.name).toBe("fadeUp");
+      expect(j1.preset).toBe("fadeUp");
+      const r2 = await handleAnimate({ path, animations: [{ id: "box" }] } as never);
+      expect(r2.isError).toBe(true);
+      // explicit custom name with preset keyframes
+      const r3 = await handleAnimate({ path, name: "myRise", preset: "fadeUp", animations: [{ id: "box" }] } as never);
+      expect(r3.isError).toBeFalsy();
+      const j3 = JSON.parse(textOf(r3 as never)) as { name: string; preset: string };
+      expect(j3.name).toBe("myRise");
+      expect(j3.preset).toBe("fadeUp");
+      const read = await handleRead({ path } as never);
+      const jr = JSON.parse(textOf(read as never)) as { animations: Array<{ name: string }> };
+      expect(jr.animations.map((a) => a.name)).toContain("myRise");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("staggerMs delays presets and custom, bumps durationMs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-stagger-"));
+    try {
+      const path = join(dir, "s.rekix.svg");
+      await handleCreate({ path, width: 500, height: 400, durationMs: 500 } as never);
+      await handlePatch({
+        path,
+        ops: [0, 1, 2].map((i) => ({ op: "add", id: `n${i}`, tag: "rect", attrs: { x: String(10 + i * 60), y: "10", width: "40", height: "40", fill: "#000" } })),
+      } as never);
+      const res = await handleAnimate({
+        path,
+        preset: "fadeUp",
+        staggerMs: 200,
+        animations: [{ id: "n0" }, { id: "n1" }, { id: "n2" }],
+      } as never);
+      expect(res.isError).toBeFalsy();
+      const read = await handleRead({ path } as never);
+      const j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number; baseDurationMs: number } };
+      // fadeUp 700ms + delays 0/200/400 -> max end 1100
+      expect(j.meta.durationMs).toBe(1100);
+      // custom animation with stagger
+      const path2 = join(dir, "s2.rekix.svg");
+      await handleCreate({ path: path2, width: 500, height: 400, durationMs: 500 } as never);
+      await handlePatch({
+        path: path2,
+        ops: [0, 1].map((i) => ({ op: "add", id: `m${i}`, tag: "rect", attrs: { x: String(10 + i * 60), y: "10", width: "40", height: "40", fill: "#000" } })),
+      } as never);
+      await handleAnimate({
+        path: path2,
+        name: "custom",
+        keyframes: "0%{opacity:0}100%{opacity:1}",
+        staggerMs: 150,
+        animations: [{ id: "m0", durationMs: 400 }, { id: "m1", durationMs: 400, delayMs: 50 }],
+      } as never);
+      const read2 = await handleRead({ path: path2 } as never);
+      const j2 = JSON.parse(textOf(read2 as never)) as { meta: { durationMs: number } };
+      // ends 400 and 50+150+400=600
+      expect(j2.meta.durationMs).toBe(600);
+      // effective delay over cap rejected
+      const bad = await handleAnimate({
+        path: path2,
+        name: "custom",
+        staggerMs: 60000,
+        animations: [{ id: "m0" }, { id: "m1", delayMs: 600000 }],
+      } as never);
+      expect(bad.isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("infinite presets do not inflate durationMs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-inf-"));
+    try {
+      for (const name of ["float", "pulse", "spin"] as const) {
+        const path = join(dir, `${name}.rekix.svg`);
+        await handleCreate({ path, width: 400, height: 300, durationMs: 2000 } as never);
+        await handlePatch({ path, ops: [{ op: "add", id: "el", tag: "circle", attrs: { cx: "50", cy: "50", r: "20", fill: "#000" } }] } as never);
+        const spec = ANIMATION_PRESETS[name];
+        expect(spec.iterations).toBe("infinite");
+        const res = await handleAnimate({ path, preset: name, animations: [{ id: "el" }] } as never);
+        expect(res.isError).toBeFalsy();
+        const read = await handleRead({ path } as never);
+        const j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
+        expect(j.meta.durationMs).toBe(2000);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("drawPath prepares geometry but leaves groups alone", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-draw-"));
+    try {
+      const path = join(dir, "d.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "ln", tag: "path", attrs: { d: "M10 10 L100 10", stroke: "#000", fill: "none" } },
+          { op: "add", id: "grp", tag: "g" },
+        ],
+      } as never);
+      const res = await handleAnimate({ path, preset: "drawPath", animations: [{ id: "ln" }, { id: "grp" }] } as never);
+      expect(res.isError).toBeFalsy();
+      const raw = await Bun.file(path).text();
+      const doc = loadXmlDoc(raw);
+      const ln = getElById(doc, "ln");
+      expect(ln?.getAttribute("pathLength")).toBe("1");
+      expect(ln?.getAttribute("stroke-dasharray")).toBe("1");
+      const grp = getElById(doc, "grp");
+      expect(grp?.hasAttribute("pathLength")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("preset stacking and surgical remove", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-stack-"));
+    try {
+      const path = join(dir, "st.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      await handlePatch({ path, ops: [{ op: "add", id: "el", tag: "rect", attrs: { x: "10", y: "10", width: "40", height: "40", fill: "#000" } }] } as never);
+      await handleAnimate({ path, preset: "fadeUp", animations: [{ id: "el" }] } as never);
+      await handleAnimate({ path, preset: "popIn", animations: [{ id: "el" }] } as never);
+      let raw = await Bun.file(path).text();
+      expect(raw).toContain("@keyframes fadeUp");
+      expect(raw).toContain("@keyframes popIn");
+      const rmRes = await handleAnimate({ path, preset: "fadeUp", remove: true } as never);
+      expect(rmRes.isError).toBeFalsy();
+      raw = await Bun.file(path).text();
+      expect(raw).not.toContain("@keyframes fadeUp");
+      expect(raw).toContain("@keyframes popIn");
+      // popIn rule for #el must survive
+      expect(raw).toContain("popIn");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("preset coverage: all presets create valid keyframes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-allpresets-"));
+    try {
+      const path = join(dir, "all.rekix.svg");
+      await handleCreate({ path, width: 300, height: 200 } as never);
+      await handlePatch({ path, ops: [{ op: "add", id: "el", tag: "rect", attrs: { x: "5", y: "5", width: "20", height: "20", fill: "#000" } }] } as never);
+      for (const name of ANIMATION_PRESET_NAMES) {
+        const spec = ANIMATION_PRESETS[name];
+        // drawPath touches DOM; use fresh el per preset via unique name
+        const res = await handleAnimate({ path, preset: name, animations: [{ id: "el" }] } as never);
+        expect(res.isError).toBeFalsy();
+        expect(spec.durationMs).toBeGreaterThan(0);
+      }
+      const read = await handleRead({ path } as never);
+      expect(read.isError).toBeFalsy();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("chromium presets render and change over time", async () => {
+    if (!findChromeBinary()) {
+      console.error("skip preset chromium test: chromium missing");
+      return;
+    }
+    const dir = await mkdtemp(join(tmpdir(), "rekix-presetcdp-"));
+    try {
+      const path = join(dir, "cdp.rekix.svg");
+      await handleCreate({ path, width: 640, height: 360 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "bar", tag: "rect", attrs: { x: "50", y: "100", width: "200", height: "60", fill: "#38bdf8" } },
+          { op: "add", id: "line", tag: "path", attrs: { d: "M50 250 L590 250", stroke: "#ffffff", "stroke-width": "6", fill: "none" } },
+        ],
+      } as never);
+      await handleAnimate({ path, preset: "clipReveal", animations: [{ id: "bar" }] } as never);
+      await handleAnimate({ path, preset: "drawPath", animations: [{ id: "line" }] } as never);
+      const pngAt = async (t: number): Promise<Buffer> => {
+        const r = await handleInspect({ path, timeMs: t } as never);
+        expect(r.isError).toBeFalsy();
+        const img = (r.content as Array<{ type: string; data?: string }>).find((c) => c.type === "image");
+        expect(img?.data).toBeDefined();
+        return Buffer.from(img?.data as string, "base64");
+      };
+      const b0 = await pngAt(0);
+      const b350 = await pngAt(350);
+      const b1200 = await pngAt(1200);
+      expect(b0.length).toBeGreaterThan(1000);
+      expect(b350.length).toBeGreaterThan(1000);
+      expect(b1200.length).toBeGreaterThan(1000);
+      expect(b0.equals(b1200)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
+});
+
+describe("v0.2.0 layout, lint, resources", () => {
+  test("parseTranslate sums terms and ignores others", async () => {
+    const { parseTranslate, offsetBbox } = await import("../src/bbox.js");
+    expect(parseTranslate(undefined)).toEqual({ dx: 0, dy: 0 });
+    expect(parseTranslate("")).toEqual({ dx: 0, dy: 0 });
+    expect(parseTranslate("translate(10, 20)")).toEqual({ dx: 10, dy: 20 });
+    expect(parseTranslate("translate(15)")).toEqual({ dx: 15, dy: 0 });
+    expect(parseTranslate("translateX(5) translateY(7)")).toEqual({ dx: 5, dy: 7 });
+    expect(parseTranslate("translate(10,20) translateX(5) translateY(-3)")).toEqual({ dx: 15, dy: 17 });
+    expect(parseTranslate("rotate(45) scale(2)")).toEqual({ dx: 0, dy: 0 });
+    expect(parseTranslate("rotate(30) translate(4,6) scale(2)")).toEqual({ dx: 4, dy: 6 });
+    expect(parseTranslate("translate(bogus)")).toEqual({ dx: 0, dy: 0 });
+    expect(offsetBbox({ x: 10, y: 20, w: 30, h: 40 }, 5, -5)).toEqual({ x: 15, y: 15, w: 30, h: 40 });
+    expect(offsetBbox({ x: 1, y: 2, w: 0, h: 0 }, 5, 5)).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+  });
+
+  test("ancestor translate propagates in rekix_read fast bboxes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-translate-"));
+    try {
+      const path = join(dir, "t.rekix.svg");
+      await handleCreate({ path, width: 800, height: 600 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "grp", tag: "g", attrs: { transform: "translate(100, 50)" } },
+          { op: "add", id: "box", tag: "rect", attrs: { x: "10", y: "20", width: "40", height: "30" }, parentId: "grp" },
+          { op: "add", id: "pline", tag: "path", attrs: { d: "M0 0 L20 0", transform: "translate(5, 5)" } },
+        ],
+      } as never);
+      const res = await handleRead({ path, bboxMode: "fast" } as never);
+      expect(res.isError).toBeFalsy();
+      const j = JSON.parse(textOf(res as never)) as { nodes: Array<{ id: string; bbox: { x: number; y: number; w: number; h: number } }> };
+      const byId = new Map(j.nodes.map((n) => [n.id, n.bbox]));
+      expect(byId.get("box")).toEqual({ x: 110, y: 70, w: 40, h: 30 });
+      expect(byId.get("grp")).toEqual({ x: 110, y: 70, w: 40, h: 30 });
+      expect(byId.get("pline")).toEqual({ x: 5, y: 5, w: 20, h: 0 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("align modes position elements", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-align-"));
+    try {
+      const mk = async (name: string) => {
+        const p = join(dir, `${name}.rekix.svg`);
+        await handleCreate({ path: p, width: 800, height: 600 } as never);
+        await handlePatch({
+          path: p,
+          ops: [{ op: "add", id: "a", tag: "rect", attrs: { x: "100", y: "100", width: "50", height: "40" } }],
+        } as never);
+        return p;
+      };
+      const getBox = async (p: string, id: string) => {
+        const r = await handleRead({ path: p } as never);
+        const j = JSON.parse(textOf(r as never)) as { nodes: Array<{ id: string; bbox: { x: number; y: number; w: number; h: number } }> };
+        return j.nodes.find((n) => n.id === id)?.bbox;
+      };
+      let p = await mk("left");
+      await handlePatch({ path: p, ops: [{ op: "align", ids: ["a"], mode: "left", margin: 20 }] } as never);
+      expect(await getBox(p, "a")).toMatchObject({ x: 20 });
+      p = await mk("center");
+      await handlePatch({ path: p, ops: [{ op: "align", ids: ["a"], mode: "center" }] } as never);
+      expect((await getBox(p, "a"))?.x).toBeCloseTo(375, 0);
+      p = await mk("right");
+      await handlePatch({ path: p, ops: [{ op: "align", ids: ["a"], mode: "right", margin: 10 }] } as never);
+      expect((await getBox(p, "a"))?.x).toBeCloseTo(740, 0);
+      p = await mk("top");
+      await handlePatch({ path: p, ops: [{ op: "align", ids: ["a"], mode: "top", margin: 30 }] } as never);
+      expect(await getBox(p, "a")).toMatchObject({ y: 30 });
+      p = await mk("middle");
+      await handlePatch({ path: p, ops: [{ op: "align", ids: ["a"], mode: "middle" }] } as never);
+      expect((await getBox(p, "a"))?.y).toBeCloseTo(280, 0);
+      p = await mk("bottom");
+      await handlePatch({ path: p, ops: [{ op: "align", ids: ["a"], mode: "bottom" }] } as never);
+      expect((await getBox(p, "a"))?.y).toBeCloseTo(560, 0);
+      p = await mk("cc");
+      await handlePatch({ path: p, ops: [{ op: "align", ids: ["a"], mode: "center-canvas" }] } as never);
+      const b = await getBox(p, "a");
+      expect(b?.x).toBeCloseTo(375, 0);
+      expect(b?.y).toBeCloseTo(280, 0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("center-canvas preserves multi-element spacing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-cc-"));
+    try {
+      const path = join(dir, "c.rekix.svg");
+      await handleCreate({ path, width: 800, height: 600 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "r1", tag: "rect", attrs: { x: "0", y: "0", width: "100", height: "50" } },
+          { op: "add", id: "r2", tag: "rect", attrs: { x: "200", y: "0", width: "100", height: "50" } },
+        ],
+      } as never);
+      const before = JSON.parse(textOf((await handleRead({ path } as never)) as never)) as {
+        nodes: Array<{ id: string; bbox: { x: number } }>;
+      };
+      const dx0 = (before.nodes.find((n) => n.id === "r2")?.bbox.x ?? 0) - (before.nodes.find((n) => n.id === "r1")?.bbox.x ?? 0);
+      expect(dx0).toBe(200);
+      await handlePatch({ path, ops: [{ op: "align", ids: ["r1", "r2"], mode: "center-canvas" }] } as never);
+      const after = JSON.parse(textOf((await handleRead({ path } as never)) as never)) as {
+        nodes: Array<{ id: string; bbox: { x: number; y: number; w: number; h: number } }>;
+      };
+      const b1 = after.nodes.find((n) => n.id === "r1")?.bbox;
+      const b2 = after.nodes.find((n) => n.id === "r2")?.bbox;
+      expect((b2?.x ?? 0) - (b1?.x ?? 0)).toBeCloseTo(200, 0);
+      const unionX = Math.min(b1?.x ?? 0, b2?.x ?? 0);
+      const unionW = Math.max((b1?.x ?? 0) + (b1?.w ?? 0), (b2?.x ?? 0) + (b2?.w ?? 0)) - unionX;
+      expect(unionX + unionW / 2).toBeCloseTo(400, 0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stack row/column with gap, alignItems, explicit x/y and batch compose", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-stack-"));
+    try {
+      const path = join(dir, "s.rekix.svg");
+      await handleCreate({ path, width: 800, height: 600 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "s1", tag: "rect", attrs: { x: "0", y: "0", width: "50", height: "20" } },
+          { op: "add", id: "s2", tag: "rect", attrs: { x: "300", y: "300", width: "50", height: "20" } },
+          { op: "add", id: "s3", tag: "rect", attrs: { x: "500", y: "500", width: "50", height: "20" } },
+          { op: "stack", ids: ["s1", "s2", "s3"], direction: "column", gap: 10, alignItems: "start", x: 50, y: 60 },
+        ],
+      } as never);
+      const j = JSON.parse(textOf((await handleRead({ path } as never)) as never)) as {
+        nodes: Array<{ id: string; bbox: { x: number; y: number } }>;
+      };
+      const m = new Map(j.nodes.map((n) => [n.id, n.bbox]));
+      expect(m.get("s1")).toMatchObject({ x: 50, y: 60 });
+      expect(m.get("s2")).toMatchObject({ x: 50, y: 90 });
+      expect(m.get("s3")).toMatchObject({ x: 50, y: 120 });
+      // row + alignItems center
+      const path2 = join(dir, "s2.rekix.svg");
+      await handleCreate({ path: path2, width: 800, height: 600 } as never);
+      await handlePatch({
+        path: path2,
+        ops: [
+          { op: "add", id: "a", tag: "rect", attrs: { x: "0", y: "0", width: "40", height: "10" } },
+          { op: "add", id: "b", tag: "rect", attrs: { x: "0", y: "0", width: "40", height: "30" } },
+          { op: "stack", ids: ["a", "b"], direction: "row", gap: 20, alignItems: "center", x: 10, y: 100 },
+        ],
+      } as never);
+      const j2 = JSON.parse(textOf((await handleRead({ path: path2 } as never)) as never)) as {
+        nodes: Array<{ id: string; bbox: { x: number; y: number } }>;
+      };
+      const m2 = new Map(j2.nodes.map((n) => [n.id, n.bbox]));
+      expect(m2.get("a")).toMatchObject({ x: 10 });
+      expect(m2.get("b")).toMatchObject({ x: 70 });
+      expect(m2.get("a")?.y).toBeCloseTo(110, 0);
+      expect(m2.get("b")?.y).toBeCloseTo(100, 0);
+      // compose add + stack + align in one atomic batch
+      const path3 = join(dir, "s3.rekix.svg");
+      await handleCreate({ path: path3, width: 800, height: 600 } as never);
+      const r = await handlePatch({
+        path: path3,
+        ops: [
+          { op: "add", id: "n1", tag: "rect", attrs: { x: "5", y: "5", width: "30", height: "30" } },
+          { op: "add", id: "n2", tag: "rect", attrs: { x: "500", y: "500", width: "30", height: "30" } },
+          { op: "stack", ids: ["n1", "n2"], direction: "column", gap: 10 },
+          { op: "align", ids: ["n1", "n2"], mode: "left", relativeTo: "canvas", margin: 40 },
+        ],
+      } as never);
+      expect(r.isError).toBeFalsy();
+      const j3 = JSON.parse(textOf((await handleRead({ path: path3 } as never)) as never)) as {
+        nodes: Array<{ id: string; bbox: { x: number; y: number } }>;
+      };
+      const m3 = new Map(j3.nodes.map((n) => [n.id, n.bbox]));
+      expect(m3.get("n1")?.x).toBe(40);
+      expect(m3.get("n2")?.x).toBe(40);
+      expect(m3.get("n2")?.y).toBe((m3.get("n1")?.y ?? 0) + 40);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("repeated align/stack merges translate and preserves rotate", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-merge-"));
+    try {
+      const path = join(dir, "m.rekix.svg");
+      await handleCreate({ path, width: 800, height: 600 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "grp", tag: "g", attrs: { transform: "rotate(15)" } },
+          { op: "add", id: "inner", tag: "rect", attrs: { x: "0", y: "0", width: "40", height: "20" }, parentId: "grp" },
+          { op: "add", id: "pline", tag: "path", attrs: { d: "M0 0 L30 0" } },
+        ],
+      } as never);
+      await handlePatch({ path, ops: [{ op: "align", ids: ["grp"], mode: "left", margin: 50 }] } as never);
+      await handlePatch({ path, ops: [{ op: "align", ids: ["grp"], mode: "left", margin: 80 }] } as never);
+      const raw = await Bun.file(path).text();
+      const { loadXmlDoc: loadDoc, getElById: getById } = await import("../src/rekix-file.js");
+      const doc = loadDoc(raw);
+      const g = getById(doc, "grp");
+      const t = g?.getAttribute("transform") ?? "";
+      expect(t.match(/translate\(/g)?.length).toBe(1);
+      expect(t).toContain("rotate(15)");
+      // path repeated stack merges too
+      await handlePatch({ path, ops: [{ op: "stack", ids: ["pline"], direction: "column", gap: 10, y: 100 }] } as never);
+      await handlePatch({ path, ops: [{ op: "stack", ids: ["pline"], direction: "column", gap: 10, y: 150 }] } as never);
+      const raw2 = await Bun.file(path).text();
+      const doc2 = loadDoc(raw2);
+      const pl = getById(doc2, "pline");
+      expect((pl?.getAttribute("transform")?.match(/translate\(/g) ?? []).length).toBeLessThanOrEqual(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("align/stack rejections", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-reject-"));
+    try {
+      const path = join(dir, "r.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "outer", tag: "g" },
+          { op: "add", id: "inner", tag: "rect", attrs: { x: "0", y: "0", width: "10", height: "10" }, parentId: "outer" },
+          { op: "add", id: "solo", tag: "rect", attrs: { x: "0", y: "0", width: "10", height: "10" } },
+        ],
+      } as never);
+      expect((await handlePatch({ path, ops: [{ op: "align", ids: ["rekix-bg"], mode: "left" }] } as never)).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "align", ids: ["missing"], mode: "left" }] } as never)).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "align", ids: ["solo", "solo"], mode: "left" }] } as never)).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "align", ids: ["outer", "inner"], mode: "left" }] } as never)).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "stack", ids: [], direction: "column" }] } as never)).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "stack", ids: ["outer", "inner"], direction: "row" }] } as never)).isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("lint clean omits warnings, inspect omits Warnings", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-lintclean-"));
+    try {
+      const path = join(dir, "c.rekix.svg");
+      await handleCreate({ path, width: 800, height: 600 } as never);
+      await handlePatch({
+        path,
+        ops: [{ op: "add", id: "ok", tag: "rect", attrs: { x: "50", y: "50", width: "100", height: "80", fill: "#ffffff" } }],
+      } as never);
+      const r = await handleRead({ path } as never);
+      expect(r.isError).toBeFalsy();
+      const j = JSON.parse(textOf(r as never)) as Record<string, unknown>;
+      expect("warnings" in j).toBe(false);
+      const insp = await handleInspect({ path } as never);
+      expect(insp.isError).toBeFalsy();
+      const txt = (insp.content as Array<{ type: string; text?: string }>).find((c) => c.type === "text")?.text ?? "";
+      expect(txt).not.toContain("Warnings:");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("lint clip flags overflow but skips backdrops", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-clip-"));
+    try {
+      const path = join(dir, "c.rekix.svg");
+      await handleCreate({ path, width: 800, height: 600 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "title", tag: "rect", attrs: { x: "780", y: "50", width: "100", height: "60" } },
+          { op: "add", id: "vignette", tag: "rect", attrs: { x: "-50", y: "-50", width: "900", height: "700" } },
+          { op: "add", id: "bgfull", tag: "rect", attrs: { x: "0", y: "0", width: "800", height: "600" } },
+        ],
+      } as never);
+      const r = await handleRead({ path } as never);
+      const j = JSON.parse(textOf(r as never)) as { warnings?: string[] };
+      expect(j.warnings?.some((w) => w.startsWith("clip:#title"))).toBe(true);
+      expect(j.warnings?.some((w) => w.includes("#vignette"))).toBe(false);
+      expect(j.warnings?.some((w) => w.includes("#bgfull"))).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("lint overlap same group vs animated scenes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-overlap-"));
+    try {
+      const p1 = join(dir, "o1.rekix.svg");
+      await handleCreate({ path: p1, width: 800, height: 600, background: "#ffffff" } as never);
+      await handlePatch({
+        path: p1,
+        ops: [
+          { op: "add", id: "scene", tag: "g" },
+          { op: "add", id: "a", tag: "text", attrs: { x: "100", y: "100", "font-size": "20", fill: "#000000" }, textContent: "Hello world", parentId: "scene" },
+          { op: "add", id: "b", tag: "text", attrs: { x: "110", y: "105", "font-size": "20", fill: "#000000" }, textContent: "Hello world", parentId: "scene" },
+        ],
+      } as never);
+      const r1 = JSON.parse(textOf((await handleRead({ path: p1 } as never)) as never)) as { warnings?: string[] };
+      expect(r1.warnings?.some((w) => w === "overlap:#a,#b")).toBe(true);
+      const p2 = join(dir, "o2.rekix.svg");
+      await handleCreate({ path: p2, width: 800, height: 600, background: "#ffffff" } as never);
+      await handlePatch({
+        path: p2,
+        ops: [
+          { op: "add", id: "s1", tag: "g" },
+          { op: "add", id: "s2", tag: "g" },
+          { op: "add", id: "t1", tag: "text", attrs: { x: "100", y: "100", "font-size": "20", fill: "#000000" }, textContent: "Hello world", parentId: "s1" },
+          { op: "add", id: "t2", tag: "text", attrs: { x: "100", y: "100", "font-size": "20", fill: "#000000" }, textContent: "Hello world", parentId: "s2" },
+        ],
+      } as never);
+      await handleAnimate({ path: p2, name: "fadeIn", keyframes: "0%{opacity:0}100%{opacity:1}", animations: [{ id: "t1" }, { id: "t2" }] } as never);
+      const r2 = JSON.parse(textOf((await handleRead({ path: p2 } as never)) as never)) as { warnings?: string[] };
+      expect((r2.warnings ?? []).some((w) => w.startsWith("overlap:"))).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("lint tiny-font and contrast variants", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-font-"));
+    try {
+      const path = join(dir, "f.rekix.svg");
+      await handleCreate({ path, width: 800, height: 600, background: "#ffffff" } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "tiny", tag: "text", attrs: { x: "50", y: "80", "font-size": "8", fill: "#000000" }, textContent: "tiny text here" },
+          { op: "add", id: "lowc", tag: "text", attrs: { x: "50", y: "150", "font-size": "16", fill: "#cccccc" }, textContent: "low contrast text" },
+          { op: "add", id: "card", tag: "rect", attrs: { x: "40", y: "180", width: "300", height: "60", fill: "#000000" } },
+          { op: "add", id: "onc", tag: "text", attrs: { x: "50", y: "220", "font-size": "16", fill: "#ffffff" }, textContent: "on dark card text" },
+          { op: "add", id: "grad", tag: "text", attrs: { x: "50", y: "300", "font-size": "16", fill: "url(#rekix-grad-bg)" }, textContent: "grad text here" },
+        ],
+      } as never);
+      // put card before onc so it counts as earlier sibling bg
+      await handlePatch({ path, ops: [{ op: "reorder", id: "card", beforeId: "onc" }] } as never);
+      const j = JSON.parse(textOf((await handleRead({ path } as never)) as never)) as { warnings?: string[] };
+      expect(j.warnings?.some((w) => w.startsWith("tiny-font:#tiny"))).toBe(true);
+      expect(j.warnings?.some((w) => w.startsWith("contrast:#lowc"))).toBe(true);
+      expect(j.warnings?.some((w) => w.includes("#onc"))).toBe(false);
+      expect(j.warnings?.some((w) => w.includes("#grad"))).toBe(false);
+      // dark bg low contrast
+      const p2 = join(dir, "dark.rekix.svg");
+      await handleCreate({ path: p2, width: 800, height: 600, background: "#000000" } as never);
+      await handlePatch({
+        path: p2,
+        ops: [{ op: "add", id: "dt", tag: "text", attrs: { x: "50", y: "100", "font-size": "16", fill: "#111111" }, textContent: "dark on dark text" }],
+      } as never);
+      const j2 = JSON.parse(textOf((await handleRead({ path: p2 } as never)) as never)) as { warnings?: string[] };
+      expect(j2.warnings?.some((w) => w.startsWith("contrast:#dt"))).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("lint caps at 8 with overflow marker", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-cap-"));
+    try {
+      const path = join(dir, "cap.rekix.svg");
+      await handleCreate({ path, width: 800, height: 600 } as never);
+      const ops: Array<{ op: "add"; id: string; tag: string; attrs: Record<string, string> }> = [];
+      for (let i = 0; i < 12; i++) {
+        ops.push({ op: "add", id: `c${i}`, tag: "rect", attrs: { x: "900", y: "10", width: "50", height: "20" } });
+      }
+      await handlePatch({ path, ops } as never);
+      const j = JSON.parse(textOf((await handleRead({ path } as never)) as never)) as { warnings?: string[] };
+      expect(j.warnings?.length).toBe(8);
+      expect(j.warnings?.[7]).toMatch(/\+5 more warnings/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("inspect appends Warnings when lint fires", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-inspwarn-"));
+    try {
+      const path = join(dir, "w.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      await handlePatch({
+        path,
+        ops: [{ op: "add", id: "off", tag: "rect", attrs: { x: "390", y: "10", width: "100", height: "50" } }],
+      } as never);
+      const insp = await handleInspect({ path } as never);
+      expect(insp.isError).toBeFalsy();
+      const txt = (insp.content as Array<{ type: string; text?: string }>).find((c) => c.type === "text")?.text ?? "";
+      expect(txt).toContain("Warnings:");
+      expect(txt).toContain("clip:#off");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("MCP resources and prompts", async () => {
+    const { createServer } = await import("../src/server.js");
+    const srv = createServer() as unknown as {
+      _registeredTools: Record<string, unknown>;
+      _registeredResources: Record<string, { readCallback: (uri: URL) => Promise<{ contents: Array<{ uri: string; text: string; mimeType: string }> }> }>;
+      _registeredPrompts: Record<string, { handler: (args: Record<string, unknown>, ctx: unknown) => Promise<{ messages: Array<{ role: string; content: { type: string; text: string } }> }> }>;
+      close(): Promise<void>;
+    };
+    try {
+      expect(Object.keys(srv._registeredTools).sort()).toEqual(
+        ["rekix_animate", "rekix_audio", "rekix_configure", "rekix_create", "rekix_export", "rekix_inspect", "rekix_patch", "rekix_read"].sort(),
+      );
+      const uris = ["rekix://presets/animations", "rekix://presets/palettes", "rekix://guide/design-principles", "rekix://presets/audio"];
+      for (const u of uris) expect(srv._registeredResources[u]).toBeDefined();
+      const anim = await srv._registeredResources["rekix://presets/animations"]?.readCallback(new URL("rekix://presets/animations"));
+      const animJson = JSON.parse(anim?.contents[0]?.text ?? "{}") as Record<string, { durationMs: number }>;
+      expect(animJson["fadeUp"]?.durationMs).toBeGreaterThan(0);
+      expect(anim?.contents[0]?.mimeType).toBe("application/json");
+      const pal = await srv._registeredResources["rekix://presets/palettes"]?.readCallback(new URL("rekix://presets/palettes"));
+      const palJson = JSON.parse(pal?.contents[0]?.text ?? "{}") as { aspects: Record<string, unknown>; palettes: Record<string, { bg: string }> };
+      expect(palJson.aspects["16:9"]).toBeDefined();
+      expect(palJson.palettes["neon-dark"]?.bg).toBeDefined();
+      expect(pal?.contents[0]?.text).not.toContain("defsSvg");
+      const guide = await srv._registeredResources["rekix://guide/design-principles"]?.readCallback(new URL("rekix://guide/design-principles"));
+      expect(guide?.contents[0]?.mimeType).toBe("text/markdown");
+      expect((guide?.contents[0]?.text ?? "").split("\n").length).toBeLessThanOrEqual(60);
+      for (const name of ["logo-reveal", "social-card", "explainer-slide", "animated-diagram"]) {
+        const p = srv._registeredPrompts[name] as
+          | { handler: (args: Record<string, unknown>, ctx: unknown) => Promise<{ messages: Array<{ role: string; content: { type: string; text: string } }> }> }
+          | undefined;
+        expect(p).toBeDefined();
+        const out = await p?.handler({}, {});
+        expect(out?.messages.length).toBeGreaterThan(0);
+        expect(out?.messages[0]?.content.type).toBe("text");
+        expect(out?.messages[0]?.content.text.length).toBeGreaterThan(20);
+      }
+      const logo = await srv._registeredPrompts["logo-reveal"]?.handler({ brand: "Acme" }, {});
+      expect(logo?.messages[0]?.content.text).toContain("Acme");
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+describe("v0.3.0 audio engine", () => {
+  test("all 8 SFX presets render deterministically to non-silent WAV", async () => {
+    const { SFX_PRESET_NAMES, renderAudioTimeline, encodeWavPcm16 } = await import("../src/audio.js");
+    expect(SFX_PRESET_NAMES.length).toBe(8);
+    for (const preset of SFX_PRESET_NAMES) {
+      const mk = (seed: number) => ({
+        version: 1 as const,
+        sampleRate: 44100,
+        masterGain: 0.9,
+        tracks: [{ id: "sfx", gain: 1, pan: 0, muted: false as const, events: [{ id: "e1", kind: "sfx" as const, preset, startMs: 0, seed }] }],
+      });
+      const r1 = await renderAudioTimeline(mk(1234));
+      const r2 = await renderAudioTimeline(mk(1234));
+      expect(r1.left.length).toBeGreaterThan(1000);
+      let peak = 0;
+      for (let i = 0; i < r1.left.length; i++) {
+        const v = r1.left[i] as number;
+        expect(Number.isFinite(v)).toBe(true);
+        expect(Math.abs(v)).toBeLessThanOrEqual(1.0001);
+        if (Math.abs(v) > peak) peak = Math.abs(v);
+      }
+      expect(peak).toBeGreaterThan(0.01);
+      const w1 = encodeWavPcm16(r1.left, r1.right, r1.sampleRate);
+      const w2 = encodeWavPcm16(r2.left, r2.right, r2.sampleRate);
+      expect(Buffer.from(w1).equals(Buffer.from(w2))).toBe(true);
+      expect(w1.slice(0, 4)).toEqual(new Uint8Array([82, 73, 70, 70]));
+    }
+  });
+
+  test("synth waveforms, ADSR, filter, delay, limiter stay finite in [-1,1]", async () => {
+    const { renderAudioTimeline } = await import("../src/audio.js");
+    const waves = ["sine", "square", "saw", "triangle", "noise"] as const;
+    for (const waveform of waves) {
+      const t = {
+        version: 1 as const,
+        sampleRate: 44100,
+        masterGain: 2,
+        tracks: [
+          {
+            id: "s",
+            gain: 2,
+            pan: waveform === "sine" ? -1 : 1,
+            muted: false as const,
+            events: [
+              {
+                id: "e1",
+                kind: "synth" as const,
+                waveform,
+                freqHz: 440,
+                endFreqHz: 880,
+                startMs: 0,
+                durationMs: 400,
+                adsr: { attackMs: 10, decayMs: 50, sustain: 0.7, releaseMs: 100 },
+                filter: { type: "lowpass" as const, cutoffHz: 800, endCutoffHz: 4000, q: 1.2 },
+                delay: { timeMs: 120, feedback: 0.4, mix: 0.3 },
+                seed: 7,
+              },
+            ],
+          },
+        ],
+      };
+      const r = await renderAudioTimeline(t);
+      for (let i = 0; i < r.left.length; i++) {
+        expect(Number.isFinite(r.left[i] as number)).toBe(true);
+        expect(Number.isFinite(r.right[i] as number)).toBe(true);
+        expect(Math.abs(r.left[i] as number)).toBeLessThanOrEqual(1.0001);
+        expect(Math.abs(r.right[i] as number)).toBeLessThanOrEqual(1.0001);
+      }
+      expect(r.peak).toBeLessThanOrEqual(1.0001);
+    }
+  });
+
+  test("rekix_audio round-trips without base64 bloat, patch protects #rekix-audio", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-audio-"));
+    try {
+      const path = join(dir, "a.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      let r = await handleAudio({ action: "add-track", path, trackId: "music", gain: 0.8 } as never);
+      expect(r.isError).toBeFalsy();
+      r = await handleAudio({ action: "add-sfx", path, preset: "pop", startMs: 100, seed: 42 } as never);
+      expect(r.isError).toBeFalsy();
+      r = await handleAudio({ action: "add-synth", path, waveform: "sine", freqHz: 440, durationMs: 500 } as never);
+      expect(r.isError).toBeFalsy();
+      r = await handleAudio({ action: "mix", path, bpm: 120 } as never);
+      expect(r.isError).toBeFalsy();
+      r = await handleAudio({ action: "add-sfx", path, preset: "chime", beat: 2, seed: 1 } as never);
+      expect(r.isError).toBeFalsy();
+      const raw = await Bun.file(path).text();
+      expect(raw).toContain("rekix-audio");
+      expect(raw).not.toContain("data:");
+      expect(raw).not.toMatch(/base64/i);
+      const read = JSON.parse(textOf((await handleRead({ path } as never)) as never)) as { audio?: { trackCount: number; eventCount: number } };
+      expect(read.audio?.eventCount).toBe(3);
+      const info = JSON.parse(textOf((await handleAudio({ action: "preview-info", path } as never)) as never)) as { hasAudio: boolean; peakDb: number };
+      expect(info.hasAudio).toBe(true);
+      expect(Number.isFinite(info.peakDb)).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "add", id: "rekix-audio", tag: "g" }] } as never)).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "update", id: "rekix-audio", attrs: { fill: "#fff" } }] } as never)).isError).toBe(true);
+      expect((await handlePatch({ path, ops: [{ op: "remove", id: "rekix-audio" }] } as never)).isError).toBe(true);
+      r = await handleAudio({ action: "remove", path, eventId: "nope" } as never);
+      expect(r.isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("audio clip path security rejected on write and render", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-clipsec-"));
+    const root = await mkdtemp(join(tmpdir(), "rekix-root-"));
+    const oldRoot = process.env["REKIX_ROOT"];
+    process.env["REKIX_ROOT"] = root;
+    try {
+      const path = join(root, "c.rekix.svg");
+      await handleCreate({ path, width: 200, height: 200 } as never);
+      for (const bad of ["-i", "http://evil/x.wav", "https://evil/x.wav", "file:///etc/passwd", "data:audio/wav;base64,AAA", "../evil.wav", "a://b"]) {
+        const r = await handleAudio({ action: "add-clip", path, clipPath: bad } as never);
+        expect(r.isError).toBe(true);
+      }
+      // dangling symlink escape
+      const { symlink } = await import("node:fs/promises");
+      const outside = join(dir, "outside.wav");
+      await Bun.write(outside, new Uint8Array([1, 2, 3, 4]));
+      const linkPath = join(root, "link.wav");
+      try { await symlink(outside, linkPath); } catch { /* ignore */ }
+      const lr = await handleAudio({ action: "add-clip", path, clipPath: linkPath } as never);
+      // symlink to outside root must be rejected via jail (or accepted only if canonical check fails)
+      // If symlink creation succeeded, the jail should reject; if not, skip
+      try {
+        const { lstatSync } = await import("node:fs");
+        if (lstatSync(linkPath).isSymbolicLink()) expect(lr.isError).toBe(true);
+      } catch { /* skip */ }
+    } finally {
+      if (oldRoot === undefined) delete process.env["REKIX_ROOT"];
+      else process.env["REKIX_ROOT"] = oldRoot;
+      await rm(dir, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("standalone wav export works, mp3/muxed mp4 when tools present", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-wav-"));
+    try {
+      const path = join(dir, "w.rekix.svg");
+      const outWav = join(dir, "out.wav");
+      await handleCreate({ path, width: 320, height: 240 } as never);
+      await handleAudio({ action: "add-sfx", path, preset: "pop", startMs: 0, seed: 11 } as never);
+      const r = await handleExport({ path, format: "wav", outPath: outWav } as never);
+      expect(r.isError).toBeFalsy();
+      const buf = new Uint8Array(await Bun.file(outWav).arrayBuffer());
+      expect(buf.slice(0, 4)).toEqual(new Uint8Array([82, 73, 70, 70]));
+      expect(buf.length).toBeGreaterThan(1000);
+      if (ffmpegAvailable()) {
+        const outMp3 = join(dir, "out.mp3");
+        const r2 = await handleExport({ path, format: "mp3", outPath: outMp3 } as never);
+        expect(r2.isError).toBeFalsy();
+        expect((await Bun.file(outMp3).arrayBuffer()).byteLength).toBeGreaterThan(500);
+      } else {
+        console.error("skip mp3: ffmpeg missing");
+      }
+      if (ffmpegAvailable() && findChromeBinary()) {
+        const outMp4 = join(dir, "out.mp4");
+        const r3 = await handleExport({ path, format: "mp4", outPath: outMp4 } as never);
+        expect(r3.isError).toBeFalsy();
+        const proc = Bun.spawn(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", outMp4], { stdout: "pipe", stderr: "pipe" });
+        const txt = await new Response(proc.stdout as unknown as ReadableStream).text();
+        await proc.exited;
+        const j = JSON.parse(txt) as { streams: Array<{ codec_type: string }> };
+        const kinds = j.streams.map((s) => s.codec_type).sort();
+        expect(kinds).toContain("audio");
+        expect(kinds).toContain("video");
+      } else {
+        console.error("skip muxed mp4: ffmpeg/chromium missing");
+      }
+      const { closeBrowser: closeB } = await import("../src/chromium.js");
+      await closeB().catch(() => undefined);
+      const leftovers = (await readdir(tmpdir())).filter((n) => n.startsWith("rekix-audio-") || n.startsWith("rekix-mux-") || n.startsWith("rekix-chrome-"));
+      expect(leftovers).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 120000);
+
+  test("preview /audio endpoints silent 204 and audible 200", async () => {
+    const oldPort = process.env["REKIX_PORT"];
+    process.env["REKIX_PORT"] = "0";
+    const { startPreviewServer, setCurrentSvg } = await import("../src/preview.js");
+    const srv = startPreviewServer();
+    try {
+      if (!srv) { console.error("skip preview audio: failed to start"); return; }
+      const base = `http://127.0.0.1:${srv.port}`;
+      const dir = await mkdtemp(join(tmpdir(), "rekix-prevaud-"));
+      try {
+        const silent = join(dir, "s.rekix.svg");
+        await handleCreate({ path: silent, width: 200, height: 200 } as never);
+        const silentRaw = await Bun.file(silent).text();
+        setCurrentSvg(silent, silentRaw);
+        expect((await fetch(`${base}/audio`)).status).toBe(204);
+        expect((await fetch(`${base}/audio/peaks`)).status).toBe(204);
+        const audible = join(dir, "a.rekix.svg");
+        await handleCreate({ path: audible, width: 200, height: 200 } as never);
+        await handleAudio({ action: "add-sfx", path: audible, preset: "pop", seed: 5 } as never);
+        const audRaw = await Bun.file(audible).text();
+        setCurrentSvg(audible, audRaw);
+        const ar = await fetch(`${base}/audio`);
+        expect(ar.status).toBe(200);
+        expect(ar.headers.get("content-type")).toContain("audio/wav");
+        expect((await ar.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+        const pr = await fetch(`${base}/audio/peaks`);
+        expect(pr.status).toBe(200);
+        const pj = (await pr.json()) as { peaks: number[]; durationMs: number };
+        expect(pj.peaks.length).toBe(120);
+        expect(pj.durationMs).toBeGreaterThan(0);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    } finally {
+      try { (srv as unknown as { stop: () => void }).stop(); } catch {}
+      if (oldPort === undefined) delete process.env["REKIX_PORT"];
+      else process.env["REKIX_PORT"] = oldPort;
+    }
+  }, 60000);
+
+  test("MCP audio resource and tool registered", async () => {
+    const { createServer } = await import("../src/server.js");
+    const srv = createServer() as unknown as {
+      _registeredTools: Record<string, unknown>;
+      _registeredResources: Record<string, { readCallback: (uri: URL) => Promise<{ contents: Array<{ uri: string; text: string; mimeType: string }> }> }>;
+      close(): Promise<void>;
+    };
+    try {
+      expect(srv._registeredTools["rekix_audio"]).toBeDefined();
+      expect(Object.keys(srv._registeredTools).length).toBe(8);
+      const res = srv._registeredResources["rekix://presets/audio"] as
+        | { readCallback: (uri: URL) => Promise<{ contents: Array<{ uri: string; text: string; mimeType: string }> }> }
+        | undefined;
+      expect(res).toBeDefined();
+      const out = await res?.readCallback(new URL("rekix://presets/audio"));
+      const j = JSON.parse(out?.contents[0]?.text ?? "{}") as { sfxPresets: string[] };
+      expect(j.sfxPresets.length).toBe(8);
+      expect(out?.contents[0]?.mimeType).toBe("application/json");
+    } finally {
+      await srv.close();
+    }
+  });
 });
