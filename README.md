@@ -1,16 +1,20 @@
 # rekix
 
-Headless-first 2D vector design and animation MCP server for local coding agents.
+Local, headless-first 2D vector, motion, and procedural audio MCP studio for coding agents.
 
-`rekix` gives AI coding agents (OpenCode, Claude Code, Cursor, and any MCP client) a lightweight, local blackboard to create, inspect, animate, and export 2D graphics without paid cloud APIs, rate limits, or heavy GUI suites.
+`rekix` gives AI coding agents (OpenCode, Claude Code, Cursor, and any MCP client) a lightweight local studio to create 2D vectors, animate with presets, synthesize procedural audio, and export locally. 5 runtime deps, zero cloud, MIT licensed.
 
-Every canvas is a standard, standalone `.rekix.svg` file. Agents mutate it cleanly by element `#id`, verify layouts visually through PNG snapshots with optional coordinate grids and bounding-box labels, and export to static or animated formats locally.
+Live interactive showcase: [https://rekix.nadeeshafdo.dev](https://rekix.nadeeshafdo.dev) | npm: [rekix-mcp](https://www.npmjs.com/package/rekix-mcp)
+
+Every canvas is a standard, standalone `.rekix.svg` file. Agents mutate it cleanly by element `#id`, verify layouts visually through PNG snapshots with optional coordinate grids and bounding-box labels, score it with pure-TS procedural audio, and export to static, audio, or animated formats locally with live preview sync.
 
 ## Demo
 
 ![rekix demo](https://raw.githubusercontent.com/nadeeshafdo/rekix/main/assets/demo.webp)
 
 Opening hook from the rekix launch ad, a 64 second spot authored as `.rekix.svg` and exported with `rekix_export`.
+
+Watch the full 64 second live `.rekix.svg` plus procedural soundtrack reveal at [https://rekix.nadeeshafdo.dev](https://rekix.nadeeshafdo.dev).
 
 ## Why rekix
 
@@ -20,8 +24,10 @@ Opening hook from the rekix launch ad, a 64 second spot authored as `.rekix.svg`
 | Runtime dependencies | 5 packages (Bun only) | Cloud account required | Moderate | Heavy (`node_modules` bloat) |
 | Precision 2D vectors | Native SVG + `<defs>` | Yes | Rough diagrams only | DOM/Canvas |
 | Keyframe animations | CSS `@keyframes` + WAAPI | Limited | No | Code-heavy |
+| Agent UX and layout | 14 animation presets, `staggerMs`, `aspect`/`palette` themes, `align`/`stack` ops, lint `warnings[]`, MCP resources/prompts | Limited | No | Manual |
+| Procedural audio and SFX | Pure-TS DSP: 8 SFX presets, 5 synth waveforms + ADSR/filter/delay, local clips, live preview sync | No | No | External assets |
 | Vision feedback loop | Built-in `rekix_inspect` with grid and `#id` overlay | Limited | No | Manual |
-| Exports | SVG, PNG, JPG, WebP, animated WebP, MP4 | Cloud exports | PNG/SVG | MP4/WebM |
+| Exports | SVG, PNG, JPG, WebP, animated WebP, WAV, MP3, MP4 (with AAC audio) | Cloud exports | PNG/SVG | MP4/WebM |
 
 ## Architecture
 
@@ -30,10 +36,12 @@ Coding Agent (OpenCode / Claude Code / MCP Client)
         │  JSON-RPC over stdio (MCP SDK v2)
         ▼
   rekix MCP Server (Bun + TypeScript)
-        ├── File Engine (.rekix.svg atomic read/patch/animate + fast bbox math)
-        ├── Static Renderer (@resvg/resvg-js for fast PNG snapshots & exports)
-        ├── Media Engine (lazy system Chromium CDP + ffmpeg stdin pipes)
-        └── Live Preview (optional Hono HTTP + WebSocket viewer on :4173)
+        ├── File and Layout Engine (.rekix.svg atomic read/patch/align/stack, fast bbox, layout lint)
+        ├── Motion and Presets Layer (CSS @keyframes + WAAPI, 14 presets, staggerMs, aspect/palette, rekix:// resources and prompts)
+        ├── Audio DSP Engine (zero-dep pure-TS synth, 8 SFX presets, local clip mixer, WAV/MP3/AAC mux)
+        ├── Static Renderer (@resvg/resvg-js for fast PNG snapshots and exports)
+        ├── Media Engine (lazy Chromium CDP frame stepping + deadlock-safe ffmpeg export/mux)
+        └── Live Preview (optional Hono HTTP + WebSocket viewer on :4173 with synced /audio playback)
 ```
 
 - **Zero heavy JS media deps:** No Playwright, Puppeteer, Sharp, Canvas, React, or Vite.
@@ -43,10 +51,11 @@ Coding Agent (OpenCode / Claude Code / MCP Client)
 ## Prerequisites
 
 - [Bun](https://bun.sh/) (v1.2+)
-- **Optional:** System `chromium` (or `google-chrome`) in `PATH` for `bboxMode: "exact"`, animated `rekix_inspect`, and MP4 / animated WebP export.
-- **Optional:** System `ffmpeg` in `PATH` for JPG, WebP, and MP4 export.
+- Zero external binaries needed for SVG, PNG, and WAV. Static vectors, fast bboxes, layout lint, presets, and pure-TS audio synthesis work out of the box.
+- **Optional:** System `chromium` (or `google-chrome`) in `PATH` for `bboxMode: "exact"`, animated `rekix_inspect`, and video frames.
+- **Optional:** System `ffmpeg` in `PATH` for JPG, WebP, MP3, compressed local audio clips, and MP4 muxing.
 
-If `chromium` or `ffmpeg` is missing, static SVG and PNG workflows still work and media-dependent tools return actionable error messages.
+If `chromium` or `ffmpeg` is missing, static SVG, PNG, and WAV workflows still work and media-dependent tools return actionable error messages.
 
 ## Quick Start
 
@@ -59,7 +68,7 @@ bun install
 Or run without cloning:
 
 ```bash
-bunx rekix-mcp
+bunx rekix-mcp@latest
 ```
 
 ### Add to OpenCode
@@ -67,7 +76,7 @@ bunx rekix-mcp
 OpenCode V2 CLI (global):
 
 ```bash
-opencode mcp add rekix --global -- bunx rekix-mcp
+opencode mcp add rekix --global -- bunx rekix-mcp@latest
 ```
 
 Or add `rekix` to `~/.config/opencode/opencode.json`. With a local clone:
@@ -94,7 +103,7 @@ Or without cloning:
     "servers": {
       "rekix": {
         "type": "local",
-        "command": ["bunx", "rekix-mcp"],
+        "command": ["bunx", "rekix-mcp@latest"],
         "environment": {}
       }
     }
@@ -113,7 +122,7 @@ claude mcp add rekix -- bun /absolute/path/to/rekix/src/index.ts
 Or without cloning:
 
 ```bash
-claude mcp add rekix -- bunx rekix-mcp
+claude mcp add rekix -- bunx rekix-mcp@latest
 ```
 
 ### Test with MCP Inspector
@@ -126,11 +135,11 @@ bunx @modelcontextprotocol/inspector bun src/index.ts
 
 Open `http://127.0.0.1:4173` in your browser to watch live updates, then ask your agent:
 
-> Design an animated minimalist logo reveal for rekix in 1280x720, inspect it at 0ms and 1200ms with the debug grid on, and export it as an MP4.
+> Create a canvas with `aspect: "16:9"` and `palette: "fluent-dark"`, add a headline plus three bullets with `stack` and center them with `align`, animate them with preset `fadeUp` and `staggerMs: 120`, add a `pop` SFX plus an `ambientPad` bed with `rekix_audio`, inspect at 0ms and 1200ms with the grid on, then export an audio-muxed `mp4`.
 
 ## MCP Tools
 
-`rekix_create`, `rekix_read`, `rekix_patch`, `rekix_animate`, and `rekix_configure` responses include `previewUrl` (for example `http://127.0.0.1:4173/`) whenever the local preview server is running, including ephemeral fallback ports. Open the URL in a browser for live reload.
+`rekix_create`, `rekix_read`, `rekix_patch`, `rekix_animate`, `rekix_audio`, `rekix_configure`, and `rekix_inspect` responses include `previewUrl` (for example `http://127.0.0.1:4173/`) whenever the local preview server is running, including ephemeral fallback ports. Open the URL in a browser for live reload.
 
 ### `rekix_create`
 Initializes a `.rekix.svg` canvas and broadcasts it to live preview clients. Response includes `previewUrl` when preview is active.
@@ -176,6 +185,17 @@ Adds, updates, or removes `@keyframes` and `#id` animation rules inside `<style 
 - `staggerMs` (number, optional, `0-60000`): Added per-target delay (`delayMs + idx * staggerMs`).
 - `remove` (boolean, default `false`): Delete the `@keyframes` block and surgically remove only matching entries from comma-separated `animation:` declarations.
 
+### `rekix_audio`
+Deterministic pure-TS audio timeline stored in `<metadata id="rekix-audio">` (created lazily, never base64). External clips by local path only, confined by `REKIX_ROOT`. Response includes `previewUrl` when preview is active.
+
+- `add-track`: `{ trackId, name?, gain?, pan?, muted? }`
+- `add-sfx`: `{ trackId? (auto sfx), eventId?, preset: whoosh|pop|click|riser|impact|chime|subDrop|ambientPad, startMs?|beat?, durationMs?, gain?, pitch?, seed? }`
+- `add-synth`: `{ trackId? (auto synth), waveform, freqHz, endFreqHz?, startMs?|beat?, durationMs, adsr?, filter?, delay? }`
+- `add-clip`: `{ trackId? (auto clips), clipPath (.wav/.mp3/.ogg/.m4a/.flac), startMs?|beat?, trimStartMs?, durationMs?, fadeInMs?, fadeOutMs? }`
+- `remove`: `{ trackId?, eventId?, clearAll? }`
+- `mix`: `{ bpm?, masterGain?, sampleRate?, trackId?, gain?, pan?, muted? }`
+- `preview-info`/`info`: summary + `peakDb`, `hasAudio`.
+
 ### `rekix_configure`
 Updates canvas-level properties on an existing `.rekix.svg` file and notifies live preview clients. Response includes `previewUrl` when preview is active.
 
@@ -196,6 +216,21 @@ Renders a PNG preview and returns an MCP image block plus a short text summary f
 - `scale` (number, default `1`, max `4`): Render scale factor.
 - `maxWidth` (int, default `1024`, max `8192`): Caps output PNG width so large canvases do not flood agent context windows.
 
+### `rekix_export`
+Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding. `wav` is pure TS; `mp3` needs `ffmpeg`; `mp4` muxes AAC audio when `#rekix-audio` is audible.
+
+- `path` (string, required): Input `.rekix.svg` file path.
+- `format` (`"svg" | "png" | "jpg" | "jpeg" | "webp" | "mp4" | "wav" | "mp3"`, required): Output format.
+- `outPath` (string, required): Destination file path (parent directories are created automatically). Rejects `ffmpeg` flag-like (`-...`) and protocol (`://`) paths.
+- `scale` (number, default `1`, max `4`): Output scale multiplier.
+- `quality` (number, default `90`, `0-100`): Compression quality for JPG, WebP, MP4, MP3.
+- `fps` (number, optional): Override document FPS for animated exports.
+- `animated` (boolean, default `false`): Set `true` for animated WebP; MP4 is always animated.
+- `timeMs` (number, default `0`): Static frame timestamp in ms. When `> 0` requires Chromium; animated docs use Chromium at `timeMs` for accurate state even at `0`. Falls back to `resvg` for static docs at `0`.
+- `includeAudio` (boolean, default `true`): Mux audio stem into `mp4` when present.
+
+## MCP Resources and Prompts
+
 ### MCP Resources (`rekix://...`)
 
 - `rekix://presets/animations` (`application/json`): animation preset defaults.
@@ -210,33 +245,9 @@ Renders a PNG preview and returns an MCP image block plus a short text summary f
 - `explainer-slide` (`heading?, points?, palette?`): stacked points with staggered `fadeUp`.
 - `animated-diagram` (`topic?, nodes?, palette?`): `drawPath` connectors + staggered `popIn`.
 
-### `rekix_audio`
-Deterministic pure-TS audio timeline stored in `<metadata id="rekix-audio">` (created lazily, never base64). External clips by local path only, confined by `REKIX_ROOT`.
-
-- `add-track`: `{ trackId, name?, gain?, pan?, muted? }`
-- `add-sfx`: `{ trackId? (auto sfx), eventId?, preset: whoosh|pop|click|riser|impact|chime|subDrop|ambientPad, startMs?|beat?, durationMs?, gain?, pitch?, seed? }`
-- `add-synth`: `{ trackId? (auto synth), waveform, freqHz, endFreqHz?, startMs?|beat?, durationMs, adsr?, filter?, delay? }`
-- `add-clip`: `{ trackId? (auto clips), clipPath (.wav/.mp3/.ogg/.m4a/.flac), startMs?|beat?, trimStartMs?, durationMs?, fadeInMs?, fadeOutMs? }`
-- `remove`: `{ trackId?, eventId?, clearAll? }`
-- `mix`: `{ bpm?, masterGain?, sampleRate?, trackId?, gain?, pan?, muted? }`
-- `preview-info`/`info`: summary + `peakDb`, `hasAudio`.
-
-### `rekix_export`
-Exports clean assets (debug overlays are always stripped). MP4 (`yuv420p`) does not support alpha transparency (transparent backgrounds flatten to black; use WebP or PNG for transparency). Dimensions are rounded up to even values for MP4 encoding. `wav` is pure TS; `mp3` needs `ffmpeg`; `mp4` muxes AAC audio when `#rekix-audio` is audible.
-
-- `path` (string, required): Input `.rekix.svg` file path.
-- `format` (`"svg" | "png" | "jpg" | "jpeg" | "webp" | "mp4" | "wav" | "mp3"`, required): Output format.
-- `outPath` (string, required): Destination file path (parent directories are created automatically). Rejects `ffmpeg` flag-like (`-...`) and protocol (`://`) paths.
-- `scale` (number, default `1`, max `4`): Output scale multiplier.
-- `quality` (number, default `90`, `0-100`): Compression quality for JPG, WebP, MP4, MP3.
-- `fps` (number, optional): Override document FPS for animated exports.
-- `animated` (boolean, default `false`): Set `true` for animated WebP; MP4 is always animated.
-- `timeMs` (number, default `0`): Static frame timestamp in ms. When `> 0` requires Chromium; animated docs use Chromium at `timeMs` for accurate state even at `0`. Falls back to `resvg` for static docs at `0`.
-- `includeAudio` (boolean, default `true`): Mux audio stem into `mp4` when present.
-
 ## File Format (`.rekix.svg`)
 
-Every file is valid standalone SVG with five reserved skeleton elements:
+Every file is valid standalone SVG with five required skeleton elements, plus one optional lazily created audio timeline:
 
 ```xml
 <svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600">
@@ -245,8 +256,12 @@ Every file is valid standalone SVG with five reserved skeleton elements:
   <style id="rekix-anim"></style>
   <rect id="rekix-bg" width="100%" height="100%" fill="#ffffff"/>
   <g id="rekix-root"></g>
+  <!-- optional, created lazily by rekix_audio -->
+  <metadata id="rekix-audio">{"version":1,"sampleRate":44100,"tracks":[]}</metadata>
 </svg>
 ```
+
+The optional `<metadata id="rekix-audio">` holds a declarative JSON timeline (tracks, SFX/synth/clip events, mix settings), never base64 audio. Clips reference local files by path only.
 
 All disk writes are atomic (`.tmp` write followed by rename). Because the source of truth is plain SVG and CSS, any browser, vector editor, or git diff tool works with it natively. Set `REKIX_ROOT` to sandbox all file access to one directory tree.
 
