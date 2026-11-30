@@ -28,9 +28,10 @@ import {
   buildPalettePresetsResource,
   buildSocialCardPrompt,
 } from "./guidance.js";
+import { REKIX_VERSION } from "./version.js";
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: "rekix", version: "0.3.0" });
+  const server = new McpServer({ name: "rekix", version: REKIX_VERSION });
 
   server.registerTool(
     "rekix_create",

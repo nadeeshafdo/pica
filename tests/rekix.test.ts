@@ -3062,3 +3062,64 @@ describe("v0.3.0 audio engine", () => {
     }
   });
 });
+
+describe("v0.3.1 CLI flags", () => {
+  async function runCli(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+    const proc = Bun.spawn(["bun", "src/index.ts", ...args], {
+      stdout: "pipe",
+      stderr: "pipe",
+      stdin: "ignore",
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(proc.stdout as unknown as ReadableStream).text(),
+      new Response(proc.stderr as unknown as ReadableStream).text(),
+      proc.exited,
+    ]);
+    return { stdout: out, stderr: err, code };
+  }
+
+  test("--version prints rekix-mcp 0.3.1 and exits without preview", async () => {
+    const { REKIX_VERSION } = await import("../src/version.js");
+    expect(REKIX_VERSION).toBe("0.3.1");
+    const r = await runCli(["--version"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout.trim()).toBe("rekix-mcp 0.3.1");
+    expect(r.stderr).toBe("");
+    expect(r.stdout).not.toContain("127.0.0.1");
+    expect(r.stderr).not.toContain("rekix MCP server running");
+  }, 15000);
+
+  test("-v alias behaves like --version", async () => {
+    const r = await runCli(["-v"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout.trim()).toBe("rekix-mcp 0.3.1");
+    expect(r.stderr).toBe("");
+  }, 15000);
+
+  test("--help prints usage with env vars and showcase link", async () => {
+    const r = await runCli(["--help"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toBe("");
+    for (const needle of [
+      "rekix-mcp",
+      "stdio",
+      "REKIX_PORT",
+      "REKIX_ROOT",
+      "CHROME_PATH",
+      "REKIX_CHROME_NO_SANDBOX",
+      "https://rekix.nadeeshafdo.dev",
+    ]) {
+      expect(r.stdout).toContain(needle);
+    }
+    expect(r.stdout).not.toContain("127.0.0.1:4173/");
+    expect(r.stderr).not.toContain("rekix MCP server running");
+  }, 15000);
+
+  test("-h alias behaves like --help", async () => {
+    const r = await runCli(["-h"]);
+    expect(r.code).toBe(0);
+    expect(r.stderr).toBe("");
+    expect(r.stdout).toContain("REKIX_PORT");
+    expect(r.stdout).toContain("https://rekix.nadeeshafdo.dev");
+  }, 15000);
+});
