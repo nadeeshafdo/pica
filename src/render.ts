@@ -61,12 +61,12 @@ function resolveFontFamilies(): { sans: string; serif: string; mono: string; fil
   return resolvedFonts;
 }
 
-function getCustomFontFile(family: string): string | null {
-  const key = family.trim().toLowerCase();
+function probeAndCacheFontFile(request: string): string | null {
+  const key = request.trim().toLowerCase();
   if (customFontFiles.has(key)) return customFontFiles.get(key) ?? null;
   let resolved: string | null = null;
   try {
-    const p = probeFontFile(family.trim());
+    const p = probeFontFile(request.trim());
     if (p) {
       try {
         if (existsSync(p)) resolved = p;
@@ -79,6 +79,20 @@ function getCustomFontFile(family: string): string | null {
   }
   customFontFiles.set(key, resolved);
   return resolved;
+}
+
+function getCustomFontFile(family: string): string | null {
+  return probeAndCacheFontFile(family);
+}
+
+function getCustomFontFiles(family: string): string[] {
+  const base = family.trim();
+  const out: string[] = [];
+  for (const req of [base, `${base}:bold`, `${base}:italic`]) {
+    const p = probeAndCacheFontFile(req);
+    if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
 }
 
 function extractRequestedFamilies(svgText: string): string[] {
@@ -101,10 +115,17 @@ function extractRequestedFamilies(svgText: string): string[] {
   return [...out];
 }
 
-function svgTextHasNonAscii(svgText: string): boolean {
-  const re = /<(?:[A-Za-z_][\w.-]*:)?(?:text|tspan)\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z_][\w.-]*:)?(?:text|tspan)>/gi;
+export function svgTextHasNonAscii(svgText: string): boolean {
+  // Strip non-rendered blocks first so CSS/JSON content never counts as text,
+  // then scan whole <text>...</text> blocks (not bare <tspan>) so trailing
+  // non-ASCII after a nested </tspan> is still detected.
+  const stripped = svgText
+    .replace(/<(?:[A-Za-z_][\w.-]*:)?style\b[^>]*>[\s\S]*?<\/(?:[A-Za-z_][\w.-]*:)?style\s*>/gi, "")
+    .replace(/<(?:[A-Za-z_][\w.-]*:)?metadata\b[^>]*>[\s\S]*?<\/(?:[A-Za-z_][\w.-]*:)?metadata\s*>/gi, "")
+    .replace(/<(?:[A-Za-z_][\w.-]*:)?defs\b[^>]*>[\s\S]*?<\/(?:[A-Za-z_][\w.-]*:)?defs\s*>/gi, "");
+  const re = /<(?:[A-Za-z_][\w.-]*:)?text\b[^>]*>([\s\S]*?)<\/(?:[A-Za-z_][\w.-]*:)?text\s*>/gi;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(svgText)) !== null) {
+  while ((m = re.exec(stripped)) !== null) {
     const inner = (m[1] ?? "").replace(/<[^>]*>/g, "");
     for (const ch of inner) {
       if ((ch.codePointAt(0) ?? 0) > 127) return true;
@@ -191,11 +212,12 @@ function buildResvg(svgText: string, scale: number): Resvg {
   const extraFiles: string[] = [];
   let unresolvedCustom = false;
   for (const name of custom) {
-    const p = getCustomFontFile(name);
-    if (p && !f.files.includes(p) && !extraFiles.includes(p)) {
-      extraFiles.push(p);
-    } else if (!p) {
-      unresolvedCustom = true;
+    const primary = getCustomFontFile(name);
+    if (!primary) unresolvedCustom = true;
+    for (const p of getCustomFontFiles(name)) {
+      if (!f.files.includes(p) && !extraFiles.includes(p)) {
+        extraFiles.push(p);
+      }
     }
   }
   const combined = [...f.files, ...extraFiles];

@@ -19,7 +19,7 @@ import {
   normalizeCssForCheck,
   resolveSafePath,
 } from "../src/rekix-file.js";
-import { normalizeFontAliases, renderPixels, renderPngBuffer } from "../src/render.js";
+import { normalizeFontAliases, renderPixels, renderPngBuffer, svgTextHasNonAscii } from "../src/render.js";
 import {
   handleAnimate,
   handleConfigure,
@@ -1888,4 +1888,78 @@ describe("v0.1.3 reliability", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 120000);
+});
+
+describe("v0.1.6 preview and render", () => {
+  test("nested tspan with trailing non-ascii text is detected and renders", async () => {
+    const nested =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="60">' +
+      '<text x="10" y="30" font-size="20"><tspan>Hi</tspan> \u0d86\u0dba\u0dd4\u0db6\u0ddd\u0dc0\u0db1\u0dca</text></svg>';
+    expect(svgTextHasNonAscii(nested)).toBe(true);
+    const asciiOnly =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="60">' +
+      '<text x="10" y="30" font-size="20"><tspan>Hi</tspan> hello</text></svg>';
+    expect(svgTextHasNonAscii(asciiOnly)).toBe(false);
+    const png = renderPngBuffer(nested, 1);
+    expect(png.length).toBeGreaterThan(100);
+  }, 60000);
+
+  test("read and inspect populate live preview svg state", async () => {
+    const oldPort = process.env["REKIX_PORT"];
+    process.env["REKIX_PORT"] = "0";
+    const srv = startPreviewServer();
+    try {
+      if (!srv) {
+        console.error("skip preview state test: preview failed to start");
+        return;
+      }
+      const dir = await mkdtemp(join(tmpdir(), "rekix-previewstate-"));
+      try {
+        const path = join(dir, "c.rekix.svg");
+        expect((await handleCreate({ path, width: 200, height: 120 })).isError).toBeFalsy();
+        expect(
+          (
+            await handlePatch({
+              path,
+              ops: [{ op: "add", id: "marker1", tag: "rect", attrs: { x: 5, y: 5, width: 10, height: 10 } }],
+            })
+          ).isError,
+        ).toBeFalsy();
+        setCurrentSvg("other.rekix.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+        const read = await handleRead({ path });
+        expect(read.isError).toBeFalsy();
+        const svgRes = await fetch(`http://127.0.0.1:${srv.port}/svg`);
+        expect(svgRes.status).toBe(200);
+        expect(await svgRes.text()).toContain("marker1");
+        setCurrentSvg("other.rekix.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+        const insp = await handleInspect({ path });
+        expect(insp.content.length).toBeGreaterThan(0);
+        const svgRes2 = await fetch(`http://127.0.0.1:${srv.port}/svg`);
+        expect(svgRes2.status).toBe(200);
+        expect(await svgRes2.text()).toContain("marker1");
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    } finally {
+      try {
+        (srv as { stop?: () => void })?.stop?.();
+      } catch {
+        // ignore
+      }
+      if (oldPort === undefined) delete process.env["REKIX_PORT"];
+      else process.env["REKIX_PORT"] = oldPort;
+    }
+  }, 60000);
+
+  test("viewer has studio controls and reload persistence", async () => {
+    const html = await Bun.file(new URL("../src/viewer.html", import.meta.url)).text();
+    expect(html).toContain("pointercancel");
+    expect(html).toContain("zoomlabel");
+    expect(html).toContain("connstatus");
+    expect(html).toContain("wasPaused");
+    expect(html).toContain("savedT");
+    expect(html).toContain("Space");
+    expect(html).toContain("ArrowLeft");
+    expect(html).toContain("ArrowRight");
+  });
 });
