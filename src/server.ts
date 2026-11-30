@@ -17,7 +17,7 @@ import {
 } from "./tools.js";
 
 export function createServer(): McpServer {
-  const server = new McpServer({ name: "rekix", version: "0.1.5" });
+  const server = new McpServer({ name: "rekix", version: "0.1.6" });
 
   server.registerTool(
     "rekix_create",
