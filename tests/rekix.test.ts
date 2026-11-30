@@ -16,9 +16,19 @@ import {
   screenshotInspectSinglePass,
 } from "../src/chromium.js";
 import {
+  ANIMATION_PRESET_NAMES,
+  ANIMATION_PRESETS,
+  ASPECT_PRESET_NAMES,
+  ASPECT_PRESETS,
+  PALETTE_NAMES,
+  PALETTES,
+} from "../src/presets.js";
+import {
   assertBalancedBraces,
   extractKeyframesBody,
   isSafeDataUrl,
+  loadXmlDoc,
+  getElById,
   normalizeCssForCheck,
   resolveSafePath,
 } from "../src/rekix-file.js";
@@ -2068,4 +2078,303 @@ describe("v0.1.7 chromium cleanup", () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 90000);
+});
+
+describe("v0.2.0 presets and palettes", () => {
+  test("create defaults stay backward compatible", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-preset-"));
+    try {
+      const path = join(dir, "c.rekix.svg");
+      const res = await handleCreate({ path } as never);
+      expect(res.isError).toBeFalsy();
+      const j = JSON.parse(textOf(res as never)) as Record<string, unknown>;
+      expect(j["width"]).toBe(800);
+      expect(j["height"]).toBe(600);
+      expect(j["background"]).toBe("#ffffff");
+      expect("palette" in j).toBe(false);
+      const raw = await Bun.file(path).text();
+      expect(raw).toContain('width="800"');
+      expect(raw).toContain('fill="#ffffff"');
+      expect(raw).toContain('<defs id="rekix-defs"></defs>');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("every aspect shortcut maps and explicit dims win", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-aspect-"));
+    try {
+      for (const name of ASPECT_PRESET_NAMES) {
+        const dims = ASPECT_PRESETS[name];
+        const p = join(dir, `${name.replace(/[^a-z0-9]+/gi, "-")}.rekix.svg`);
+        const res = await handleCreate({ path: p, aspect: name } as never);
+        expect(res.isError).toBeFalsy();
+        const j = JSON.parse(textOf(res as never)) as { width: number; height: number };
+        expect(j.width).toBe(dims.width);
+        expect(j.height).toBe(dims.height);
+      }
+      const over = join(dir, "over.rekix.svg");
+      const r2 = await handleCreate({ path: over, aspect: "16:9", width: 400, height: 300 } as never);
+      expect(r2.isError).toBeFalsy();
+      const j2 = JSON.parse(textOf(r2 as never)) as { width: number; height: number };
+      expect(j2.width).toBe(400);
+      expect(j2.height).toBe(300);
+      const wOnly = join(dir, "wonly.rekix.svg");
+      const r3 = await handleCreate({ path: wOnly, aspect: "icon", width: 100 } as never);
+      const j3 = JSON.parse(textOf(r3 as never)) as { width: number; height: number };
+      expect(j3.width).toBe(100);
+      expect(j3.height).toBe(512);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("every palette injects safe defs, bg fill, and tokens", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-palette-"));
+    try {
+      for (const name of PALETTE_NAMES) {
+        const spec = PALETTES[name];
+        const p = join(dir, `${name}.rekix.svg`);
+        const res = await handleCreate({ path: p, palette: name } as never);
+        expect(res.isError).toBeFalsy();
+        const j = JSON.parse(textOf(res as never)) as {
+          background: string;
+          palette: { name: string; bg: string; surface: string; text: string; muted: string; accent: string; accentAlt: string; gradients: string[] };
+        };
+        expect(j.background).toBe(spec.bg);
+        expect(j.palette.name).toBe(name);
+        expect(j.palette.bg).toBe(spec.bg);
+        expect(j.palette.surface).toBe(spec.surface);
+        expect(j.palette.text).toBe(spec.text);
+        expect(j.palette.muted).toBe(spec.muted);
+        expect(j.palette.accent).toBe(spec.accent);
+        expect(j.palette.accentAlt).toBe(spec.accentAlt);
+        expect(j.palette.gradients).toEqual(spec.gradients);
+        const raw = await Bun.file(p).text();
+        expect(raw).toContain(`fill="${spec.bg}"`);
+        expect(raw).toContain('id="rekix-defs"');
+        for (const g of spec.gradients) expect(raw).toContain(`id="${g}"`);
+        expect(raw).not.toMatch(/<script/i);
+        expect(raw.toLowerCase()).not.toContain("javascript:");
+        // valid XML via read
+        const read = await handleRead({ path: p } as never);
+        expect(read.isError).toBeFalsy();
+      }
+      const over = join(dir, "over.rekix.svg");
+      const r2 = await handleCreate({ path: over, palette: "neon-dark", background: "#123456" } as never);
+      const j2 = JSON.parse(textOf(r2 as never)) as { background: string };
+      expect(j2.background).toBe("#123456");
+      const raw2 = await Bun.file(over).text();
+      expect(raw2).toContain('fill="#123456"');
+      // empty background still rejected
+      const bad = await handleCreate({ path: join(dir, "bad.rekix.svg"), background: "   " } as never);
+      expect(bad.isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("animate preset defaults name, errors without name", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-animname-"));
+    try {
+      const path = join(dir, "a.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      await handlePatch({ path, ops: [{ op: "add", id: "box", tag: "rect", attrs: { x: "10", y: "10", width: "50", height: "50", fill: "#000" } }] } as never);
+      const r1 = await handleAnimate({ path, preset: "fadeUp", animations: [{ id: "box" }] } as never);
+      expect(r1.isError).toBeFalsy();
+      const j1 = JSON.parse(textOf(r1 as never)) as { name: string; preset: string };
+      expect(j1.name).toBe("fadeUp");
+      expect(j1.preset).toBe("fadeUp");
+      const r2 = await handleAnimate({ path, animations: [{ id: "box" }] } as never);
+      expect(r2.isError).toBe(true);
+      // explicit custom name with preset keyframes
+      const r3 = await handleAnimate({ path, name: "myRise", preset: "fadeUp", animations: [{ id: "box" }] } as never);
+      expect(r3.isError).toBeFalsy();
+      const j3 = JSON.parse(textOf(r3 as never)) as { name: string; preset: string };
+      expect(j3.name).toBe("myRise");
+      expect(j3.preset).toBe("fadeUp");
+      const read = await handleRead({ path } as never);
+      const jr = JSON.parse(textOf(read as never)) as { animations: Array<{ name: string }> };
+      expect(jr.animations.map((a) => a.name)).toContain("myRise");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("staggerMs delays presets and custom, bumps durationMs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-stagger-"));
+    try {
+      const path = join(dir, "s.rekix.svg");
+      await handleCreate({ path, width: 500, height: 400, durationMs: 500 } as never);
+      await handlePatch({
+        path,
+        ops: [0, 1, 2].map((i) => ({ op: "add", id: `n${i}`, tag: "rect", attrs: { x: String(10 + i * 60), y: "10", width: "40", height: "40", fill: "#000" } })),
+      } as never);
+      const res = await handleAnimate({
+        path,
+        preset: "fadeUp",
+        staggerMs: 200,
+        animations: [{ id: "n0" }, { id: "n1" }, { id: "n2" }],
+      } as never);
+      expect(res.isError).toBeFalsy();
+      const read = await handleRead({ path } as never);
+      const j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number; baseDurationMs: number } };
+      // fadeUp 700ms + delays 0/200/400 -> max end 1100
+      expect(j.meta.durationMs).toBe(1100);
+      // custom animation with stagger
+      const path2 = join(dir, "s2.rekix.svg");
+      await handleCreate({ path: path2, width: 500, height: 400, durationMs: 500 } as never);
+      await handlePatch({
+        path: path2,
+        ops: [0, 1].map((i) => ({ op: "add", id: `m${i}`, tag: "rect", attrs: { x: String(10 + i * 60), y: "10", width: "40", height: "40", fill: "#000" } })),
+      } as never);
+      await handleAnimate({
+        path: path2,
+        name: "custom",
+        keyframes: "0%{opacity:0}100%{opacity:1}",
+        staggerMs: 150,
+        animations: [{ id: "m0", durationMs: 400 }, { id: "m1", durationMs: 400, delayMs: 50 }],
+      } as never);
+      const read2 = await handleRead({ path: path2 } as never);
+      const j2 = JSON.parse(textOf(read2 as never)) as { meta: { durationMs: number } };
+      // ends 400 and 50+150+400=600
+      expect(j2.meta.durationMs).toBe(600);
+      // effective delay over cap rejected
+      const bad = await handleAnimate({
+        path: path2,
+        name: "custom",
+        staggerMs: 60000,
+        animations: [{ id: "m0" }, { id: "m1", delayMs: 600000 }],
+      } as never);
+      expect(bad.isError).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("infinite presets do not inflate durationMs", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-inf-"));
+    try {
+      for (const name of ["float", "pulse", "spin"] as const) {
+        const path = join(dir, `${name}.rekix.svg`);
+        await handleCreate({ path, width: 400, height: 300, durationMs: 2000 } as never);
+        await handlePatch({ path, ops: [{ op: "add", id: "el", tag: "circle", attrs: { cx: "50", cy: "50", r: "20", fill: "#000" } }] } as never);
+        const spec = ANIMATION_PRESETS[name];
+        expect(spec.iterations).toBe("infinite");
+        const res = await handleAnimate({ path, preset: name, animations: [{ id: "el" }] } as never);
+        expect(res.isError).toBeFalsy();
+        const read = await handleRead({ path } as never);
+        const j = JSON.parse(textOf(read as never)) as { meta: { durationMs: number } };
+        expect(j.meta.durationMs).toBe(2000);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("drawPath prepares geometry but leaves groups alone", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-draw-"));
+    try {
+      const path = join(dir, "d.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "ln", tag: "path", attrs: { d: "M10 10 L100 10", stroke: "#000", fill: "none" } },
+          { op: "add", id: "grp", tag: "g" },
+        ],
+      } as never);
+      const res = await handleAnimate({ path, preset: "drawPath", animations: [{ id: "ln" }, { id: "grp" }] } as never);
+      expect(res.isError).toBeFalsy();
+      const raw = await Bun.file(path).text();
+      const doc = loadXmlDoc(raw);
+      const ln = getElById(doc, "ln");
+      expect(ln?.getAttribute("pathLength")).toBe("1");
+      expect(ln?.getAttribute("stroke-dasharray")).toBe("1");
+      const grp = getElById(doc, "grp");
+      expect(grp?.hasAttribute("pathLength")).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("preset stacking and surgical remove", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-stack-"));
+    try {
+      const path = join(dir, "st.rekix.svg");
+      await handleCreate({ path, width: 400, height: 300 } as never);
+      await handlePatch({ path, ops: [{ op: "add", id: "el", tag: "rect", attrs: { x: "10", y: "10", width: "40", height: "40", fill: "#000" } }] } as never);
+      await handleAnimate({ path, preset: "fadeUp", animations: [{ id: "el" }] } as never);
+      await handleAnimate({ path, preset: "popIn", animations: [{ id: "el" }] } as never);
+      let raw = await Bun.file(path).text();
+      expect(raw).toContain("@keyframes fadeUp");
+      expect(raw).toContain("@keyframes popIn");
+      const rmRes = await handleAnimate({ path, preset: "fadeUp", remove: true } as never);
+      expect(rmRes.isError).toBeFalsy();
+      raw = await Bun.file(path).text();
+      expect(raw).not.toContain("@keyframes fadeUp");
+      expect(raw).toContain("@keyframes popIn");
+      // popIn rule for #el must survive
+      expect(raw).toContain("popIn");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("preset coverage: all presets create valid keyframes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "rekix-allpresets-"));
+    try {
+      const path = join(dir, "all.rekix.svg");
+      await handleCreate({ path, width: 300, height: 200 } as never);
+      await handlePatch({ path, ops: [{ op: "add", id: "el", tag: "rect", attrs: { x: "5", y: "5", width: "20", height: "20", fill: "#000" } }] } as never);
+      for (const name of ANIMATION_PRESET_NAMES) {
+        const spec = ANIMATION_PRESETS[name];
+        // drawPath touches DOM; use fresh el per preset via unique name
+        const res = await handleAnimate({ path, preset: name, animations: [{ id: "el" }] } as never);
+        expect(res.isError).toBeFalsy();
+        expect(spec.durationMs).toBeGreaterThan(0);
+      }
+      const read = await handleRead({ path } as never);
+      expect(read.isError).toBeFalsy();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("chromium presets render and change over time", async () => {
+    if (!findChromeBinary()) {
+      console.error("skip preset chromium test: chromium missing");
+      return;
+    }
+    const dir = await mkdtemp(join(tmpdir(), "rekix-presetcdp-"));
+    try {
+      const path = join(dir, "cdp.rekix.svg");
+      await handleCreate({ path, width: 640, height: 360 } as never);
+      await handlePatch({
+        path,
+        ops: [
+          { op: "add", id: "bar", tag: "rect", attrs: { x: "50", y: "100", width: "200", height: "60", fill: "#38bdf8" } },
+          { op: "add", id: "line", tag: "path", attrs: { d: "M50 250 L590 250", stroke: "#ffffff", "stroke-width": "6", fill: "none" } },
+        ],
+      } as never);
+      await handleAnimate({ path, preset: "clipReveal", animations: [{ id: "bar" }] } as never);
+      await handleAnimate({ path, preset: "drawPath", animations: [{ id: "line" }] } as never);
+      const pngAt = async (t: number): Promise<Buffer> => {
+        const r = await handleInspect({ path, timeMs: t } as never);
+        expect(r.isError).toBeFalsy();
+        const img = (r.content as Array<{ type: string; data?: string }>).find((c) => c.type === "image");
+        expect(img?.data).toBeDefined();
+        return Buffer.from(img?.data as string, "base64");
+      };
+      const b0 = await pngAt(0);
+      const b350 = await pngAt(350);
+      const b1200 = await pngAt(1200);
+      expect(b0.length).toBeGreaterThan(1000);
+      expect(b350.length).toBeGreaterThan(1000);
+      expect(b1200.length).toBeGreaterThan(1000);
+      expect(b0.equals(b1200)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 });

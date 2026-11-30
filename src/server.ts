@@ -23,7 +23,7 @@ export function createServer(): McpServer {
     "rekix_create",
     {
       title: "Create canvas",
-      description: "Initialize a .rekix.svg canvas with metadata, defs, style, background, and root. Notifies live preview.",
+      description: "Initialize a .rekix.svg canvas. Optional aspect shortcut and palette theme. Notifies live preview.",
       inputSchema: CreateSchema,
     },
     async (args) => handleCreate(args),
@@ -53,7 +53,7 @@ export function createServer(): McpServer {
     "rekix_animate",
     {
       title: "Animate canvas",
-      description: "Add, update, or remove @keyframes and #id animation rules in <style id='rekix-anim'>. Multiple animations stack as comma-separated entries per #id; durationMs is recalculated automatically.",
+      description: "Add/update/remove @keyframes and #id rules. Supports preset library and staggerMs per-target delays.",
       inputSchema: AnimateSchema,
     },
     async (args) => handleAnimate(args),
