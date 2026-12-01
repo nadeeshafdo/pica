@@ -188,19 +188,19 @@ export async function exportStaticRasterAtTime(
   }
 }
 
-export async function exportAnimated(
+async function exportAnimatedInternal(
   svgText: string,
   width: number,
   height: number,
-  outPath: string,
+  trustedOutPath: string,
   kind: "mp4" | "webp",
   fps: number,
   durationMs: number,
   scale: number,
   quality: number,
 ): Promise<void> {
-  const safeOut = resolveSafePath(outPath);
-  assertSafeFfmpegOutPath(outPath, safeOut);
+  const safeOut = trustedOutPath;
+  assertSafeFfmpegOutPath(safeOut, safeOut);
   const absOut = resolve(safeOut);
   await ensureParentDir(safeOut);
   const q = Math.round(Math.min(100, Math.max(0, quality)));
@@ -293,6 +293,22 @@ export async function exportAnimated(
     await stderrPromise;
     throw e;
   }
+}
+
+export async function exportAnimated(
+  svgText: string,
+  width: number,
+  height: number,
+  outPath: string,
+  kind: "mp4" | "webp",
+  fps: number,
+  durationMs: number,
+  scale: number,
+  quality: number,
+): Promise<void> {
+  const safeOut = resolveSafePath(outPath);
+  assertSafeFfmpegOutPath(outPath, safeOut);
+  await exportAnimatedInternal(svgText, width, height, safeOut, kind, fps, durationMs, scale, quality);
 }
 
 function isExpectedAudioTempDir(dir: string): boolean {
@@ -395,7 +411,7 @@ export async function exportAnimatedMp4WithAudio(
     tmpDir = await mkdtemp(join(tmpdir(), "rekix-mux-"));
     const tmpVideo = join(tmpDir, "video.mp4");
     const tmpWav = join(tmpDir, "audio.wav");
-    await exportAnimated(svgText, width, height, tmpVideo, "mp4", fps, durationMs, scale, quality);
+    await exportAnimatedInternal(svgText, width, height, tmpVideo, "mp4", fps, durationMs, scale, quality);
     const doc = loadXmlDoc(stripDebugOverlay(svgText));
     const timeline = parseAudioTimeline(doc);
     if (!timeline || !hasAudibleAudio(timeline)) {
