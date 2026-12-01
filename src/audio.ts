@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -276,7 +276,6 @@ export function parseAudioTimeline(doc: Document): AudioTimeline | null {
   if (!el) return null;
   const raw = (el.textContent ?? "").trim();
   if (!raw) return null;
-  if (/data:/i.test(raw)) throw new Error("Rejected: data: audio blobs are not allowed.");
   let j: unknown;
   try {
     j = JSON.parse(raw);
@@ -291,7 +290,6 @@ export function parseAudioTimeline(doc: Document): AudioTimeline | null {
 export function writeAudioTimeline(doc: Document, timeline: AudioTimeline): void {
   validateTimeline(timeline);
   const raw = JSON.stringify(timeline);
-  if (/data:/i.test(raw)) throw new Error("Rejected: data: audio blobs are not allowed.");
   let el = getElById(doc, "rekix-audio");
   if (!el) {
     const svg = doc.documentElement;
@@ -318,7 +316,8 @@ export function timelineDurationMs(t: AudioTimeline): number {
       let dur = 0;
       if (ev.kind === "synth") dur = ev.durationMs;
       else if (ev.durationMs !== undefined) dur = ev.durationMs;
-      else dur = defaultSfxDurationMs(ev.kind === "sfx" ? ev.preset : "pop");
+      else if (ev.kind === "sfx") dur = defaultSfxDurationMs(ev.preset);
+      else dur = 0;
       const end = ev.startMs + dur;
       if (end > max) max = end;
     }
@@ -337,6 +336,114 @@ function defaultSfxDurationMs(preset: SfxPresetName): number {
     case "subDrop": return 1100;
     case "ambientPad": return 2400;
     default: return 600;
+  }
+}
+
+export function getWavDurationMs(buf: Uint8Array): number | null {
+  try {
+    if (buf.length < 44) return null;
+    const riff = String.fromCharCode(buf[0] as number, buf[1] as number, buf[2] as number, buf[3] as number);
+    const wave = String.fromCharCode(buf[8] as number, buf[9] as number, buf[10] as number, buf[11] as number);
+    if (riff !== "RIFF" || wave !== "WAVE") return null;
+    let pos = 12;
+    let sampleRate = 0;
+    let channels = 0;
+    let bits = 0;
+    let dataLen = 0;
+    let foundFmt = false;
+    let foundData = false;
+    while (pos + 8 <= buf.length) {
+      const id = String.fromCharCode(buf[pos] as number, buf[pos + 1] as number, buf[pos + 2] as number, buf[pos + 3] as number);
+      const size = readU32LE(buf, pos + 4);
+      if (!Number.isFinite(size) || size < 0 || size > 50 * 1024 * 1024) return null;
+      if (id === "fmt ") {
+        if (pos + 24 > buf.length) return null;
+        channels = readU16LE(buf, pos + 10);
+        sampleRate = readU32LE(buf, pos + 12);
+        bits = readU16LE(buf, pos + 22);
+        foundFmt = true;
+      } else if (id === "data") {
+        dataLen = size;
+        foundData = true;
+        break;
+      }
+      pos += 8 + size + (size % 2);
+      if (pos > buf.length) break;
+    }
+    if (!foundFmt || !foundData) return null;
+    if (!(sampleRate >= 8000 && sampleRate <= 192000)) return null;
+    if (channels !== 1 && channels !== 2) return null;
+    const bytesPerSample = bits / 8;
+    if (![1, 2, 3, 4].includes(bytesPerSample)) return null;
+    const frames = Math.floor(dataLen / (bytesPerSample * channels));
+    if (frames <= 0 || frames > 48000 * 610) return null;
+    return (frames / sampleRate) * 1000;
+  } catch {
+    return null;
+  }
+}
+
+export async function probeClipDurationMs(clipPath: string): Promise<number | null> {
+  let safe: string;
+  try {
+    safe = assertSafeAudioClipPath(clipPath);
+  } catch {
+    return null;
+  }
+  const lower = safe.toLowerCase();
+  try {
+    if (lower.endsWith(".wav")) {
+      try {
+        const head = new Uint8Array(await Bun.file(safe).slice(0, 65536).arrayBuffer());
+        const msHead = getWavDurationMs(head);
+        if (msHead !== null) return Math.max(1, Math.ceil(msHead));
+      } catch {
+        // fall through to full read
+      }
+      const buf = new Uint8Array(await Bun.file(safe).arrayBuffer());
+      // If the header slice already covered the file, avoid parsing twice.
+      if (buf.length <= 65536) return null;
+      const ms = getWavDurationMs(buf);
+      return ms === null ? null : Math.max(1, Math.ceil(ms));
+    }
+    const which = (Bun as unknown as { which?: (b: string) => string | null }).which;
+    let ffprobe: string | null = null;
+    try {
+      ffprobe = typeof which === "function" ? (which("ffprobe") as string | null) : "ffprobe";
+    } catch {
+      ffprobe = null;
+    }
+    if (!ffprobe) {
+      try {
+        const proc = Bun.spawn(["ffprobe", "-version"], { stdout: "ignore", stderr: "ignore" });
+        const exit = await proc.exited;
+        if (exit === 0) ffprobe = "ffprobe";
+      } catch {
+        ffprobe = null;
+      }
+    }
+    if (ffprobe) {
+      try {
+        const proc = Bun.spawn([ffprobe, "-nostdin", "-v", "error", "-protocol_whitelist", "file", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", safe], {
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "ignore",
+        });
+        const out = await new Response(proc.stdout as unknown as ReadableStream).text();
+        const exit = await proc.exited;
+        if (exit === 0) {
+          const secs = Number.parseFloat(out.trim());
+          if (Number.isFinite(secs) && secs > 0 && secs * 1000 <= MAX_MS + 1000) {
+            return Math.max(1, Math.ceil(secs * 1000));
+          }
+        }
+      } catch {
+        // fall through to decode fallback
+      }
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -412,13 +519,6 @@ function renderOscMono(
   return out;
 }
 
-interface BiquadState {
-  x1: number;
-  x2: number;
-  y1: number;
-  y2: number;
-}
-
 function biquadCoeffs(type: FilterType, cutoffHz: number, sampleRate: number, q: number): { b0: number; b1: number; b2: number; a1: number; a2: number } {
   const fc = Math.min(sampleRate * 0.45, Math.max(20, cutoffHz));
   const qq = Math.min(12, Math.max(0.5, q));
@@ -461,24 +561,97 @@ function biquadCoeffs(type: FilterType, cutoffHz: number, sampleRate: number, q:
 export function applyBiquadFilter(mono: Float32Array, type: FilterType, cutoffHz: number, endCutoffHz: number | undefined, sampleRate: number, qRaw?: number): Float32Array {
   const out = new Float32Array(mono.length);
   const q = Math.min(12, Math.max(0.5, qRaw ?? 0.9));
-  const st: BiquadState = { x1: 0, x2: 0, y1: 0, y2: 0 };
+  let x1 = 0;
+  let x2 = 0;
+  let y1 = 0;
+  let y2 = 0;
   const n = mono.length;
   const c0 = cutoffHz;
   const c1 = endCutoffHz ?? cutoffHz;
+  if (c0 === c1) {
+    const c = biquadCoeffs(type, c0, sampleRate, q);
+    const b0 = c.b0;
+    const b1 = c.b1;
+    const b2 = c.b2;
+    const a1 = c.a1;
+    const a2 = c.a2;
+    for (let i = 0; i < n; i++) {
+      const x = mono[i] as number;
+      let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      if (!Number.isFinite(y)) y = 0;
+      if (y > 4) y = 4;
+      else if (y < -4) y = -4;
+      if (Math.abs(y) < 1e-12) y = 0;
+      x2 = x1;
+      x1 = x;
+      y2 = y1;
+      y1 = y;
+      out[i] = y;
+    }
+    return out;
+  }
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let a1 = 0;
+  let a2 = 0;
+  const updateCoeffs = (fcRaw: number): void => {
+    const fc = Math.min(sampleRate * 0.45, Math.max(20, fcRaw));
+    const w0 = (2 * Math.PI * fc) / sampleRate;
+    const cosW = Math.cos(w0);
+    const sinW = Math.sin(w0);
+    const alpha = sinW / (2 * q);
+    let tb0 = 0;
+    let tb1 = 0;
+    let tb2 = 0;
+    let ta0 = 1;
+    let ta1 = 0;
+    let ta2 = 0;
+    if (type === "lowpass") {
+      tb0 = (1 - cosW) / 2;
+      tb1 = 1 - cosW;
+      tb2 = (1 - cosW) / 2;
+      ta0 = 1 + alpha;
+      ta1 = -2 * cosW;
+      ta2 = 1 - alpha;
+    } else if (type === "highpass") {
+      tb0 = (1 + cosW) / 2;
+      tb1 = -(1 + cosW);
+      tb2 = (1 + cosW) / 2;
+      ta0 = 1 + alpha;
+      ta1 = -2 * cosW;
+      ta2 = 1 - alpha;
+    } else {
+      tb0 = alpha;
+      tb1 = 0;
+      tb2 = -alpha;
+      ta0 = 1 + alpha;
+      ta1 = -2 * cosW;
+      ta2 = 1 - alpha;
+    }
+    if (!Number.isFinite(ta0) || Math.abs(ta0) < 1e-9) ta0 = 1;
+    b0 = tb0 / ta0;
+    b1 = tb1 / ta0;
+    b2 = tb2 / ta0;
+    a1 = ta1 / ta0;
+    a2 = ta2 / ta0;
+  };
+  updateCoeffs(c0);
   for (let i = 0; i < n; i++) {
-    const t = n <= 1 ? 1 : i / (n - 1);
-    const fc = c0 + (c1 - c0) * t;
-    const c = biquadCoeffs(type, fc, sampleRate, q);
+    if (i !== 0 && (i % 32) === 0) {
+      const t = n <= 1 ? 1 : i / (n - 1);
+      updateCoeffs(c0 + (c1 - c0) * t);
+    }
     const x = mono[i] as number;
-    let y = c.b0 * x + c.b1 * st.x1 + c.b2 * st.x2 - c.a1 * st.y1 - c.a2 * st.y2;
+    let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
     if (!Number.isFinite(y)) y = 0;
     if (y > 4) y = 4;
     else if (y < -4) y = -4;
     if (Math.abs(y) < 1e-12) y = 0;
-    st.x2 = st.x1;
-    st.x1 = x;
-    st.y2 = st.y1;
-    st.y1 = y;
+    x2 = x1;
+    x1 = x;
+    y2 = y1;
+    y1 = y;
     out[i] = y;
   }
   return out;
@@ -668,8 +841,8 @@ interface DecodedWav {
 function readU16LE(b: Uint8Array, o: number): number {
   return (b[o] as number) | ((b[o + 1] as number) << 8);
 }
-function readU32LE(b: Uint8Array, o: number): number {
-  return (b[o] as number) | ((b[o + 1] as number) << 8) | ((b[o + 2] as number) << 16) | ((b[o + 3] as number) << 24) >>> 0;
+export function readU32LE(b: Uint8Array, o: number): number {
+  return (((b[o] as number) | ((b[o + 1] as number) << 8) | ((b[o + 2] as number) << 16) | ((b[o + 3] as number) << 24)) >>> 0);
 }
 function readI16LE(b: Uint8Array, o: number): number {
   const u = readU16LE(b, o);
@@ -825,7 +998,30 @@ export interface RenderedAudio {
 export async function renderAudioTimeline(timeline: AudioTimeline, durationMs?: number): Promise<RenderedAudio> {
   validateTimeline(timeline);
   const sr = timeline.sampleRate;
-  const totalMs = Math.min(MAX_MS, Math.max(1, Math.ceil(durationMs ?? timelineDurationMs(timeline))));
+  let baseMs: number;
+  if (durationMs !== undefined) {
+    baseMs = durationMs;
+  } else {
+    baseMs = timelineDurationMs(timeline);
+    for (const track of timeline.tracks) {
+      if (track.muted) continue;
+      for (const ev of track.events) {
+        if (ev.kind !== "clip" || ev.durationMs !== undefined) continue;
+        try {
+          const probed = await probeClipDurationMs(ev.path);
+          if (probed !== null && Number.isFinite(probed) && probed > 0) {
+            const trim = ev.trimStartMs ?? 0;
+            const effective = Math.max(1, probed - trim);
+            const end = ev.startMs + effective;
+            if (end > baseMs) baseMs = end;
+          }
+        } catch {
+          // ignore probe failures, fall back to timeline duration
+        }
+      }
+    }
+  }
+  const totalMs = Math.min(MAX_MS, Math.max(1, Math.ceil(baseMs)));
   const total = Math.max(1, Math.floor((totalMs / 1000) * sr));
   if (total > 48000 * 600) throw new Error("Rejected: audio render exceeds 600s cap.");
   const left = new Float32Array(total);

@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { computeWaveformPeaks, encodeWavPcm16, hasAudibleAudio, parseAudioTimeline, renderAudioTimeline, timelineDurationMs } from "./audio.js";
-import { loadXmlDoc } from "./rekix-file.js";
+import { loadXmlDoc, parseMeta } from "./rekix-file.js";
 
 let lastSvgPath: string | null = null;
 let lastSvgText: string | null = null;
@@ -91,14 +91,21 @@ async function getCachedAudio(): Promise<{ wav: Uint8Array; peaks: number[]; dur
     return { wav: cachedWav, peaks: cachedPeaks, durationMs: cachedAudioDurationMs };
   }
   let timeline = null;
+  let doc = null;
   try {
-    const doc = loadXmlDoc(stripOverlaySafe(text));
+    doc = loadXmlDoc(stripOverlaySafe(text));
     timeline = parseAudioTimeline(doc);
   } catch {
     return null;
   }
   if (!timeline || !hasAudibleAudio(timeline)) return null;
-  const durationMs = timelineDurationMs(timeline);
+  let canvasMs = 0;
+  try {
+    canvasMs = parseMeta(doc).durationMs ?? 0;
+  } catch {
+    canvasMs = 0;
+  }
+  const durationMs = Math.min(600000, Math.max(timelineDurationMs(timeline), canvasMs));
   const rendered = await renderAudioTimeline(timeline, durationMs);
   const wav = encodeWavPcm16(rendered.left, rendered.right, rendered.sampleRate);
   const peaks = computeWaveformPeaks(rendered.left, rendered.right, 120);

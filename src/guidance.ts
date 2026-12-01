@@ -1,5 +1,6 @@
 import { ANIMATION_PRESETS, ASPECT_PRESETS, PALETTES } from "./presets.js";
 import { SFX_PRESET_NAMES } from "./audio.js";
+import { REKIX_VERSION } from "./version.js";
 
 export function buildAnimationPresetsResource(): string {
   const out: Record<string, { durationMs: number; easing: string; iterations: number | "infinite"; fill: string; transformOrigin: string; prepareDrawPath?: boolean }> = {};
@@ -130,7 +131,7 @@ export interface SocialCardArgs {
 export function buildSocialCardPrompt(args: SocialCardArgs = {}): string {
   const title = args.title ?? "Launch day";
   const subtitle = args.subtitle ?? "Ship local-first visuals";
-  const badge = args.badge ?? "v0.2.0";
+  const badge = args.badge ?? `v${REKIX_VERSION}`;
   const palette = args.palette ?? "editorial-light";
   return [
     `Create an OG social card "${title}" / "${subtitle}" badge "${badge}" with palette ${palette}.`,
