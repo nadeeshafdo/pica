@@ -887,7 +887,7 @@ describe("v0.3.0 audio engine", () => {
 
 });
 
-describe("v0.3.1 CLI flags", () => {
+describe("v0.3.2 CLI flags", () => {
 
   async function runCli(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
     const proc = Bun.spawn(["bun", "src/index.ts", ...args], {
@@ -963,7 +963,7 @@ describe("phase1 regressions (media)", () => {
   }, 120000);
 });
 
-describe("v0.3.1 CLI flags", () => {
+describe("v0.3.2 CLI flags", () => {
 
   async function runCli(args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
     const proc = Bun.spawn(["bun", "src/index.ts", ...args], {
@@ -980,12 +980,12 @@ describe("v0.3.1 CLI flags", () => {
   }
 
 
-  test("--version prints rekix-mcp 0.3.1 and exits without preview", async () => {
+  test("--version prints rekix-mcp 0.3.2 and exits without preview", async () => {
     const { REKIX_VERSION } = await import("../src/version.js");
-    expect(REKIX_VERSION).toBe("0.3.1");
+    expect(REKIX_VERSION).toBe("0.3.2");
     const r = await runCli(["--version"]);
     expect(r.code).toBe(0);
-    expect(r.stdout.trim()).toBe("rekix-mcp 0.3.1");
+    expect(r.stdout.trim()).toBe(`rekix-mcp ${REKIX_VERSION}`);
     expect(r.stderr).toBe("");
     expect(r.stdout).not.toContain("127.0.0.1");
     expect(r.stderr).not.toContain("rekix MCP server running");
@@ -993,9 +993,10 @@ describe("v0.3.1 CLI flags", () => {
 
 
   test("-v alias behaves like --version", async () => {
+    const { REKIX_VERSION: V } = await import("../src/version.js");
     const r = await runCli(["-v"]);
     expect(r.code).toBe(0);
-    expect(r.stdout.trim()).toBe("rekix-mcp 0.3.1");
+    expect(r.stdout.trim()).toBe(`rekix-mcp ${V}`);
     expect(r.stderr).toBe("");
   }, 15000);
 
