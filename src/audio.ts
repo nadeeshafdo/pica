@@ -453,42 +453,52 @@ function adsrEnvelope(totalSamples: number, sampleRate: number, adsr?: Adsr): Fl
   const env = new Float32Array(totalSamples);
   if (totalSamples === 0) return env;
   const a = adsr ?? { attackMs: 8, decayMs: 60, sustain: 0.8, releaseMs: 120 };
-  const aS = Math.min(totalSamples, Math.floor((a.attackMs / 1000) * sampleRate));
+  let aS = Math.min(totalSamples, Math.floor((a.attackMs / 1000) * sampleRate));
+  // Tiny 2.5ms micro-ramp when attackMs === 0 to prevent DC clicks (if length allows).
+  if (a.attackMs === 0 && totalSamples > 1) {
+    const micro = Math.min(totalSamples, Math.max(1, Math.floor(0.0025 * sampleRate)));
+    if (micro > aS) aS = micro;
+  }
   const dS = Math.min(totalSamples - aS, Math.floor((a.decayMs / 1000) * sampleRate));
   const rS = Math.min(totalSamples - aS - dS, Math.floor((a.releaseMs / 1000) * sampleRate));
   const sS = Math.max(0, totalSamples - aS - dS - rS);
   let i = 0;
-  for (let k = 0; k < aS; k++, i++) env[i] = aS <= 1 ? 1 : k / (aS - 1);
+  // Attack: smoothstep curve for click-free start (0 derivative at 0).
+  for (let k = 0; k < aS; k++, i++) {
+    const t = aS <= 1 ? 1 : k / (aS - 1);
+    const s = t * t * (3 - 2 * t);
+    env[i] = s;
+  }
+  // Decay: exponential 1 -> sustain, lands exactly on sustain at t=1.
   for (let k = 0; k < dS; k++, i++) {
     const t = dS <= 1 ? 1 : k / (dS - 1);
-    env[i] = 1 + (a.sustain - 1) * t;
+    const inv = 1 - t;
+    const e = inv * inv * Math.sqrt(inv);
+    env[i] = a.sustain + (1 - a.sustain) * e;
   }
   for (let k = 0; k < sS; k++, i++) env[i] = a.sustain;
+  // Release: exponential sustain -> 0, lands cleanly at 0 at t=1.
   for (let k = 0; k < rS; k++, i++) {
     const t = rS <= 1 ? 0 : k / (rS - 1);
-    env[i] = a.sustain * (1 - t);
+    const inv = 1 - t;
+    const e = inv * inv * Math.sqrt(inv);
+    env[i] = a.sustain * e;
   }
   while (i < totalSamples) env[i++] = 0;
   return env;
 }
 
-function oscSample(wave: SynthWaveform, phase: number, rand: () => number): number {
-  switch (wave) {
-    case "sine": return Math.sin(phase);
-    case "square": return Math.sin(phase) >= 0 ? 0.8 : -0.8;
-    case "saw": {
-      const p = (phase / (Math.PI * 2)) % 1;
-      const u = p < 0 ? p + 1 : p;
-      return 2 * u - 1;
-    }
-    case "triangle": {
-      const p = (phase / (Math.PI * 2)) % 1;
-      const u = p < 0 ? p + 1 : p;
-      return 4 * Math.abs(u - 0.5) - 1;
-    }
-    case "noise": return rand() * 2 - 1;
-    default: return 0;
+function polyBlep(phase01: number, dt: number): number {
+  if (!(dt > 0)) return 0;
+  if (phase01 < dt) {
+    const t = phase01 / dt;
+    return t + t - t * t - 1;
   }
+  if (phase01 > 1 - dt) {
+    const t = (phase01 - 1) / dt;
+    return t * t + t + t + 1;
+  }
+  return 0;
 }
 
 function renderOscMono(
@@ -499,21 +509,45 @@ function renderOscMono(
   sampleRate: number,
   seed: number,
   adsr?: Adsr,
+  initialPhase = 0,
 ): Float32Array {
   const n = Math.max(0, Math.floor((durationMs / 1000) * sampleRate));
   const out = new Float32Array(n);
   if (n === 0) return out;
   const env = adsrEnvelope(n, sampleRate, adsr);
   const rand = mulberry32(seed >>> 0);
-  let phase = 0;
   const f0 = Math.min(20000, Math.max(20, freqHz));
   const f1 = Math.min(20000, Math.max(20, endFreqHz ?? freqHz));
+  const ratio = f1 / f0;
+  const useGlide = f0 !== f1;
+  const logRatio = useGlide ? Math.log(ratio) : 0;
+  let p = initialPhase % 1;
+  if (!Number.isFinite(p)) p = 0;
+  if (p < 0) p += 1;
+  // Normalize to [0,1)
+  p = ((p % 1) + 1) % 1;
+  let phase01 = p;
+  const twoPi = Math.PI * 2;
   for (let i = 0; i < n; i++) {
     const t = n <= 1 ? 1 : i / (n - 1);
-    const f = f0 + (f1 - f0) * t;
-    phase += (2 * Math.PI * f) / sampleRate;
-    if (phase > Math.PI * 2 * 1024) phase %= Math.PI * 2;
-    const s = oscSample(wave, phase, rand);
+    // Logarithmic pitch glide: f0 * (f1/f0)^t
+    const f = useGlide ? f0 * Math.exp(logRatio * t) : f0;
+    const dt = f / sampleRate;
+    phase01 += dt;
+    if (phase01 >= 1) phase01 -= Math.floor(phase01);
+    let s: number;
+    if (wave === "sine") s = Math.sin(phase01 * twoPi);
+    else if (wave === "triangle") s = 4 * Math.abs(phase01 - 0.5) - 1;
+    else if (wave === "saw") s = (2 * phase01 - 1) - polyBlep(phase01, dt);
+    else if (wave === "square") {
+      const naive = phase01 < 0.5 ? 0.8 : -0.8;
+      const c0 = polyBlep(phase01, dt);
+      let u2 = phase01 + 0.5;
+      if (u2 >= 1) u2 -= 1;
+      const c1 = polyBlep(u2, dt);
+      s = naive + 0.8 * c0 - 0.8 * c1;
+    } else if (wave === "noise") s = rand() * 2 - 1;
+    else s = 0;
     out[i] = s * (env[i] as number);
   }
   return out;
@@ -640,7 +674,12 @@ export function applyBiquadFilter(mono: Float32Array, type: FilterType, cutoffHz
   for (let i = 0; i < n; i++) {
     if (i !== 0 && (i % 32) === 0) {
       const t = n <= 1 ? 1 : i / (n - 1);
-      updateCoeffs(c0 + (c1 - c0) * t);
+      const lc0 = Math.max(20, c0);
+      const lc1 = Math.max(20, c1);
+      let fc: number;
+      if (lc0 === lc1) fc = lc0;
+      else fc = lc0 * Math.pow(lc1 / lc0, t);
+      updateCoeffs(fc);
     }
     const x = mono[i] as number;
     let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
@@ -683,6 +722,274 @@ function panGains(pan: number): { l: number; r: number } {
   return { l: Math.cos(a), r: Math.sin(a) };
 }
 
+function stereoPanGains(pan: number): { l: number; r: number } {
+  const { l, r } = panGains(pan);
+  const inv = 1 / Math.SQRT1_2;
+  const sl = Math.min(1, l * inv);
+  const sr = Math.min(1, r * inv);
+  return { l: sl, r: sr };
+}
+
+function centsRatio(cents: number): number {
+  return Math.pow(2, cents / 1200);
+}
+
+function fadeLastSamples(left: Float32Array, right: Float32Array | null, fadeSamples: number): void {
+  const n = left.length;
+  if (n <= 1 || fadeSamples <= 0) return;
+  const f = Math.min(n, Math.max(1, Math.floor(fadeSamples)));
+  if (f >= n) {
+    for (let i = 0; i < n; i++) {
+      const t = n <= 1 ? 1 : i / (n - 1);
+      const g = 1 - t;
+      left[i] = (left[i] as number) * g;
+      if (right) right[i] = (right[i] as number) * g;
+    }
+    left[n - 1] = 0;
+    if (right) right[n - 1] = 0;
+    return;
+  }
+  const start = n - f;
+  for (let i = start; i < n; i++) {
+    const t = (i - start) / Math.max(1, f - 1);
+    const g = 1 - t;
+    left[i] = (left[i] as number) * g;
+    if (right) right[i] = (right[i] as number) * g;
+  }
+  // Guarantee exact zero at very last sample for click-free tails.
+  left[n - 1] = 0;
+  if (right) right[n - 1] = 0;
+}
+
+export function applyStereoReverb(
+  left: Float32Array,
+  right: Float32Array,
+  sampleRate: number,
+  wetMix = 0.25,
+): { left: Float32Array; right: Float32Array } {
+  const n = Math.min(left.length, right.length);
+  const wet = Math.min(1, Math.max(0, wetMix));
+  const outL = new Float32Array(n);
+  const outR = new Float32Array(n);
+  if (n === 0) return { left: outL, right: outR };
+  const sr = Math.max(8000, Math.min(48000, Math.floor(sampleRate)));
+  const combMs = [29.7, 37.1, 41.1, 43.7];
+  const apMs = [5.0, 1.7];
+  const combLenL: number[] = [];
+  const combLenR: number[] = [];
+  for (let k = 0; k < 4; k++) {
+    const base = Math.max(1, Math.floor(((combMs[k] as number) / 1000) * sr));
+    combLenL.push(base);
+    combLenR.push(base + 23);
+  }
+  const apLen: number[] = [];
+  for (let k = 0; k < 2; k++) apLen.push(Math.max(1, Math.floor(((apMs[k] as number) / 1000) * sr)));
+  const fb = 0.82;
+  const damp = 0.35;
+  const damp2 = 1 - damp;
+  const apFb = 0.5;
+  // Per-channel state: 4 combs + 2 allpasses.
+  const cBufL = combLenL.map((len) => new Float32Array(len));
+  const cBufR = combLenR.map((len) => new Float32Array(len));
+  const cIdxL = [0, 0, 0, 0];
+  const cIdxR = [0, 0, 0, 0];
+  const cFilL = [0, 0, 0, 0];
+  const cFilR = [0, 0, 0, 0];
+  const aBufL = apLen.map((len) => new Float32Array(len));
+  const aBufR = apLen.map((len) => new Float32Array(len));
+  const aIdxL = [0, 0];
+  const aIdxR = [0, 0];
+  const dryMix = 1 - wet;
+  for (let i = 0; i < n; i++) {
+    const xL = left[i] as number;
+    const xR = right[i] as number;
+    // L combs in parallel.
+    let sumL = 0;
+    for (let k = 0; k < 4; k++) {
+      const buf = cBufL[k] as Float32Array;
+      const len = combLenL[k] as number;
+      let idx = cIdxL[k] as number;
+      let fil = cFilL[k] as number;
+      const bOut = buf[idx] as number;
+      fil = bOut * damp2 + fil * damp;
+      let w = xL + fil * fb;
+      if (!Number.isFinite(w)) w = 0;
+      if (w > 4) w = 4;
+      else if (w < -4) w = -4;
+      buf[idx] = w;
+      idx += 1;
+      if (idx >= len) idx = 0;
+      cIdxL[k] = idx;
+      cFilL[k] = fil;
+      sumL += bOut;
+    }
+    let sumR = 0;
+    for (let k = 0; k < 4; k++) {
+      const buf = cBufR[k] as Float32Array;
+      const len = combLenR[k] as number;
+      let idx = cIdxR[k] as number;
+      let fil = cFilR[k] as number;
+      const bOut = buf[idx] as number;
+      fil = bOut * damp2 + fil * damp;
+      let w = xR + fil * fb;
+      if (!Number.isFinite(w)) w = 0;
+      if (w > 4) w = 4;
+      else if (w < -4) w = -4;
+      buf[idx] = w;
+      idx += 1;
+      if (idx >= len) idx = 0;
+      cIdxR[k] = idx;
+      cFilR[k] = fil;
+      sumR += bOut;
+    }
+    sumL *= 0.25;
+    sumR *= 0.25;
+    // Series allpasses L.
+    let vL = sumL;
+    for (let k = 0; k < 2; k++) {
+      const buf = aBufL[k] as Float32Array;
+      const len = apLen[k] as number;
+      let idx = aIdxL[k] as number;
+      const bOut = buf[idx] as number;
+      let o = -vL + bOut;
+      if (!Number.isFinite(o)) o = 0;
+      let w = vL + bOut * apFb;
+      if (!Number.isFinite(w)) w = 0;
+      buf[idx] = w;
+      idx += 1;
+      if (idx >= len) idx = 0;
+      aIdxL[k] = idx;
+      vL = o;
+    }
+    let vR = sumR;
+    for (let k = 0; k < 2; k++) {
+      const buf = aBufR[k] as Float32Array;
+      const len = apLen[k] as number;
+      let idx = aIdxR[k] as number;
+      const bOut = buf[idx] as number;
+      let o = -vR + bOut;
+      if (!Number.isFinite(o)) o = 0;
+      let w = vR + bOut * apFb;
+      if (!Number.isFinite(w)) w = 0;
+      buf[idx] = w;
+      idx += 1;
+      if (idx >= len) idx = 0;
+      aIdxR[k] = idx;
+      vR = o;
+    }
+    if (!Number.isFinite(vL)) vL = 0;
+    if (!Number.isFinite(vR)) vR = 0;
+    if (vL > 4) vL = 4;
+    else if (vL < -4) vL = -4;
+    if (vR > 4) vR = 4;
+    else if (vR < -4) vR = -4;
+    const yL = xL * dryMix + vL * wet;
+    const yR = xR * dryMix + vR * wet;
+    outL[i] = Number.isFinite(yL) ? yL : 0;
+    outR[i] = Number.isFinite(yR) ? yR : 0;
+  }
+  return { left: outL, right: outR };
+}
+
+function applyBiquadStereoDynamic(
+  left: Float32Array,
+  right: Float32Array,
+  type: FilterType,
+  q: number,
+  sampleRate: number,
+  cutoffAt: (t: number) => number,
+): { left: Float32Array; right: Float32Array } {
+  const n = Math.min(left.length, right.length);
+  const outL = new Float32Array(n);
+  const outR = new Float32Array(n);
+  if (n === 0) return { left: outL, right: outR };
+  const qq = Math.min(12, Math.max(0.5, q));
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let a1 = 0;
+  let a2 = 0;
+  const update = (fcRaw: number): void => {
+    const fc = Math.min(sampleRate * 0.45, Math.max(20, fcRaw));
+    const w0 = (2 * Math.PI * fc) / sampleRate;
+    const cosW = Math.cos(w0);
+    const sinW = Math.sin(w0);
+    const alpha = sinW / (2 * qq);
+    let tb0 = 0;
+    let tb1 = 0;
+    let tb2 = 0;
+    let ta0 = 1;
+    let ta1 = 0;
+    let ta2 = 0;
+    if (type === "lowpass") {
+      tb0 = (1 - cosW) / 2;
+      tb1 = 1 - cosW;
+      tb2 = (1 - cosW) / 2;
+      ta0 = 1 + alpha;
+      ta1 = -2 * cosW;
+      ta2 = 1 - alpha;
+    } else if (type === "highpass") {
+      tb0 = (1 + cosW) / 2;
+      tb1 = -(1 + cosW);
+      tb2 = (1 + cosW) / 2;
+      ta0 = 1 + alpha;
+      ta1 = -2 * cosW;
+      ta2 = 1 - alpha;
+    } else {
+      tb0 = alpha;
+      tb1 = 0;
+      tb2 = -alpha;
+      ta0 = 1 + alpha;
+      ta1 = -2 * cosW;
+      ta2 = 1 - alpha;
+    }
+    if (!Number.isFinite(ta0) || Math.abs(ta0) < 1e-9) ta0 = 1;
+    b0 = tb0 / ta0;
+    b1 = tb1 / ta0;
+    b2 = tb2 / ta0;
+    a1 = ta1 / ta0;
+    a2 = ta2 / ta0;
+  };
+  update(cutoffAt(0));
+  let x1L = 0;
+  let x2L = 0;
+  let y1L = 0;
+  let y2L = 0;
+  let x1R = 0;
+  let x2R = 0;
+  let y1R = 0;
+  let y2R = 0;
+  for (let i = 0; i < n; i++) {
+    if (i !== 0 && (i % 32) === 0) {
+      const t = n <= 1 ? 1 : i / (n - 1);
+      update(cutoffAt(t));
+    }
+    const xL = left[i] as number;
+    let yL = b0 * xL + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L;
+    if (!Number.isFinite(yL)) yL = 0;
+    if (yL > 4) yL = 4;
+    else if (yL < -4) yL = -4;
+    if (Math.abs(yL) < 1e-12) yL = 0;
+    x2L = x1L;
+    x1L = xL;
+    y2L = y1L;
+    y1L = yL;
+    outL[i] = yL;
+    const xR = right[i] as number;
+    let yR = b0 * xR + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R;
+    if (!Number.isFinite(yR)) yR = 0;
+    if (yR > 4) yR = 4;
+    else if (yR < -4) yR = -4;
+    if (Math.abs(yR) < 1e-12) yR = 0;
+    x2R = x1R;
+    x1R = xR;
+    y2R = y1R;
+    y1R = yR;
+    outR[i] = yR;
+  }
+  return { left: outL, right: outR };
+}
+
 // ---------- SFX recipes ----------
 
 function bellEnv(n: number): Float32Array {
@@ -694,140 +1001,297 @@ function bellEnv(n: number): Float32Array {
   return env;
 }
 
-function renderSfxPreset(preset: SfxPresetName, durationMs: number, sampleRate: number, seed: number, pitch: number): Float32Array {
+function renderSfxPreset(
+  preset: SfxPresetName,
+  durationMs: number,
+  sampleRate: number,
+  seed: number,
+  pitch: number,
+): { left: Float32Array; right: Float32Array } {
   const n = Math.max(1, Math.floor((durationMs / 1000) * sampleRate));
-  const rand = mulberry32((seed >>> 0) ^ hashSeed(preset));
-  const out = new Float32Array(n);
   const p = Math.min(4, Math.max(0.25, pitch));
+  const baseH = hashSeed(preset);
+  const mkRand = (salt: number): (() => number) => mulberry32(((seed >>> 0) ^ baseH ^ salt) >>> 0);
   if (preset === "whoosh") {
-    let noise: Float32Array = new Float32Array(n);
-    for (let i = 0; i < n; i++) noise[i] = rand() * 2 - 1;
-    noise = applyBiquadFilter(noise, "bandpass", 400 * p, 4200 * p, sampleRate, 1.4);
+    const randL = mkRand(0x1a2b3c4d);
+    const randR = mkRand(0x5d4c3b2a);
+    const noiseL = new Float32Array(n);
+    const noiseR = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      noiseL[i] = randL() * 2 - 1;
+      noiseR[i] = randR() * 2 - 1;
+    }
+    const cLow = 400 * p;
+    const cHigh = 4200 * p;
+    const ratio = cHigh / Math.max(20, cLow);
+    const cutoffAt = (t: number): number => {
+      const s = Math.sin(Math.PI * t);
+      return Math.max(20, cLow) * Math.pow(Math.max(0.001, ratio), s);
+    };
+    const filt = applyBiquadStereoDynamic(noiseL, noiseR, "bandpass", 1.4, sampleRate, cutoffAt);
     const env = bellEnv(n);
-    for (let i = 0; i < n; i++) out[i] = (noise[i] as number) * (env[i] as number) * 0.9;
-    return out;
+    const dryL = new Float32Array(n);
+    const dryR = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const e = (env[i] as number) * 0.9;
+      dryL[i] = (filt.left[i] as number) * e;
+      dryR[i] = (filt.right[i] as number) * e;
+    }
+    const mixed = applyStereoReverb(dryL, dryR, sampleRate, 0.18);
+    fadeLastSamples(mixed.left, mixed.right, Math.floor(0.008 * sampleRate));
+    return mixed;
   }
   if (preset === "pop") {
-    const body = renderOscMono("sine", 520 * p, 140 * p, durationMs, sampleRate, seed, {
+    const body = renderOscMono("sine", 540 * p, 115 * p, durationMs, sampleRate, seed, {
       attackMs: 4,
       decayMs: 90,
       sustain: 0.25,
       releaseMs: 140,
     });
-    const tr = Math.min(n, Math.floor(0.012 * sampleRate));
-    for (let i = 0; i < n; i++) {
-      let v = body[i] as number;
-      if (i < tr) v += (rand() * 2 - 1) * 0.35 * (1 - i / Math.max(1, tr));
-      out[i] = v * 0.95;
+    const tr = Math.min(n, Math.floor(0.006 * sampleRate));
+    const snapL = new Float32Array(n);
+    const snapR = new Float32Array(n);
+    if (tr > 0) {
+      const rL = mkRand(0x11aa22bb);
+      const rR = mkRand(0x33cc44dd);
+      const tmpL = new Float32Array(n);
+      const tmpR = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        tmpL[i] = rL() * 2 - 1;
+        tmpR[i] = rR() * 2 - 1;
+      }
+      const fL = applyBiquadFilter(tmpL, "bandpass", 2200, 2600, sampleRate, 1.0);
+      const fR = applyBiquadFilter(tmpR, "bandpass", 2200, 2600, sampleRate, 1.0);
+      for (let i = 0; i < tr; i++) {
+        const g = 0.35 * (1 - i / Math.max(1, tr));
+        snapL[i] = (fL[i] as number) * g;
+        snapR[i] = (fR[i] as number) * g;
+      }
     }
-    return out;
+    const left = new Float32Array(n);
+    const right = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const b = (body[i] as number) * 0.95;
+      left[i] = b + (snapL[i] as number);
+      right[i] = b + (snapR[i] as number);
+    }
+    fadeLastSamples(left, right, 32);
+    return { left, right };
   }
   if (preset === "click") {
-    let noise: Float32Array = new Float32Array(n);
-    for (let i = 0; i < n; i++) noise[i] = rand() * 2 - 1;
-    noise = applyBiquadFilter(noise, "highpass", 3200, 5200, sampleRate, 0.9);
-    const ping = renderOscMono("sine", 2200 * p, 2100 * p, Math.min(durationMs, 70), sampleRate, seed, {
+    const tr = Math.min(n, Math.floor(0.006 * sampleRate));
+    const rN = mkRand(0x77aa55cc);
+    const tmp = new Float32Array(n);
+    for (let i = 0; i < n; i++) tmp[i] = rN() * 2 - 1;
+    const hp = applyBiquadFilter(tmp, "highpass", 3200, 5200, sampleRate, 0.9);
+    const pingLen = Math.min(durationMs, 70);
+    const ping = renderOscMono("sine", 2800 * p, 2700 * p, pingLen, sampleRate, seed, {
       attackMs: 1,
       decayMs: 18,
-      sustain: 0.2,
-      releaseMs: 40,
+      sustain: 0,
+      releaseMs: 30,
     });
+    const left = new Float32Array(n);
+    const right = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      const t = i / sampleRate;
-      const g = Math.exp(-t * 55);
-      let v = (noise[i] as number) * g * 0.7;
+      let v = 0;
+      if (i < tr) {
+        const t = i / sampleRate;
+        const g = Math.exp(-t * 55) * 0.7 * (1 - i / Math.max(1, tr));
+        v += (hp[i] as number) * g;
+      }
       if (i < ping.length) v += (ping[i] as number) * 0.5;
-      out[i] = v;
+      const c = Number.isFinite(v) ? v : 0;
+      left[i] = c;
+      right[i] = c;
     }
-    return out;
+    fadeLastSamples(left, right, 32);
+    return { left, right };
   }
   if (preset === "riser") {
-    const saw = renderOscMono("saw", 160 * p, 880 * p, durationMs, sampleRate, seed, {
+    const rPh = mkRand(0x9a8b7c6d);
+    const phA = rPh();
+    const phB = rPh();
+    const rMinus = centsRatio(-7);
+    const rPlus = centsRatio(7);
+    const f0 = 160 * p;
+    const f1 = 880 * p;
+    const adsr = {
       attackMs: Math.min(1200, durationMs * 0.7),
       decayMs: 80,
       sustain: 0.9,
       releaseMs: Math.min(220, durationMs * 0.2),
-    });
-    let noise: Float32Array = new Float32Array(n);
-    for (let i = 0; i < n; i++) noise[i] = rand() * 2 - 1;
-    noise = applyBiquadFilter(noise, "bandpass", 500, 6000 * Math.min(2, p), sampleRate, 1.1);
+    };
+    const sawA = renderOscMono("saw", f0 * rMinus, f1 * rMinus, durationMs, sampleRate, seed + 11, adsr, phA);
+    const sawB = renderOscMono("saw", f0 * rPlus, f1 * rPlus, durationMs, sampleRate, seed + 23, adsr, phB);
+    const rL = mkRand(0x12481248);
+    const rR = mkRand(0x84218421);
+    const nzL = new Float32Array(n);
+    const nzR = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      nzL[i] = rL() * 2 - 1;
+      nzR[i] = rR() * 2 - 1;
+    }
+    const hi = 6000 * Math.min(2, p);
+    const fNzL = applyBiquadFilter(nzL, "bandpass", 500, hi, sampleRate, 1.1);
+    const fNzR = applyBiquadFilter(nzR, "bandpass", 500, hi, sampleRate, 1.1);
+    const left = new Float32Array(n);
+    const right = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const t = n <= 1 ? 1 : i / (n - 1);
-      const cresc = t * t;
-      out[i] = ((saw[i] as number) * 0.45 + (noise[i] as number) * 0.4) * cresc;
+      const cresc = Math.pow(t, 2.5);
+      const sAL = sawA[i] as number;
+      const sBR = sawB[i] as number;
+      const mixL = sAL * 0.36 + sBR * 0.09;
+      const mixR = sAL * 0.09 + sBR * 0.36;
+      left[i] = (mixL + (fNzL[i] as number) * 0.4) * cresc;
+      right[i] = (mixR + (fNzR[i] as number) * 0.4) * cresc;
     }
-    return out;
+    fadeLastSamples(left, right, Math.floor(0.004 * sampleRate));
+    return { left, right };
   }
   if (preset === "impact") {
-    const sub = renderOscMono("sine", 120, 38, durationMs, sampleRate, seed, {
+    const sub = renderOscMono("sine", 130, 34, durationMs, sampleRate, seed, {
       attackMs: 3,
       decayMs: 220,
       sustain: 0.4,
       releaseMs: 480,
     });
-    let noise: Float32Array = new Float32Array(n);
-    for (let i = 0; i < n; i++) noise[i] = rand() * 2 - 1;
-    noise = applyBiquadFilter(noise, "lowpass", 900, 160, sampleRate, 0.8);
-    const tr = Math.min(n, Math.floor(0.01 * sampleRate));
+    const harm = renderOscMono("sine", 260, 68, durationMs, sampleRate, seed + 5, {
+      attackMs: 3,
+      decayMs: 180,
+      sustain: 0.3,
+      releaseMs: 380,
+    });
+    const rL = mkRand(0xdead10cc);
+    const rR = mkRand(0xbeef20dd);
+    const nzL = new Float32Array(n);
+    const nzR = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      nzL[i] = rL() * 2 - 1;
+      nzR[i] = rR() * 2 - 1;
+    }
+    const fL = applyBiquadFilter(nzL, "lowpass", 900, 160, sampleRate, 0.8);
+    const fR = applyBiquadFilter(nzR, "lowpass", 900, 160, sampleRate, 0.8);
+    const rC = mkRand(0xc0ffee11);
+    const tr = Math.min(n, Math.floor(0.008 * sampleRate));
+    const dryL = new Float32Array(n);
+    const dryR = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const t = i / sampleRate;
       const g = Math.exp(-t * 4.2);
-      let v = (sub[i] as number) * 0.85 + (noise[i] as number) * g * 0.65;
-      if (i < tr) v += (rand() * 2 - 1) * 0.4 * (1 - i / Math.max(1, tr));
-      out[i] = v;
+      const s = (sub[i] as number) * 0.85 + (harm[i] as number) * 0.22;
+      let cL = s + (fL[i] as number) * g * 0.65;
+      let cR = s + (fR[i] as number) * g * 0.65;
+      if (i < tr) {
+        const trv = (rC() * 2 - 1) * 0.4 * (1 - i / Math.max(1, tr));
+        cL += trv;
+        cR += trv;
+      }
+      dryL[i] = cL;
+      dryR[i] = cR;
     }
-    return out;
+    const mixed = applyStereoReverb(dryL, dryR, sampleRate, 0.22);
+    fadeLastSamples(mixed.left, mixed.right, Math.floor(0.02 * sampleRate));
+    return mixed;
   }
   if (preset === "chime") {
-    const partials: Array<[number, number]> = [
-      [1, 0.55],
-      [1.5, 0.28],
-      [2, 0.32],
-      [3, 0.14],
-    ];
-    const base = 660 * p;
-    for (const [mult, amp] of partials) {
-      const tone = renderOscMono("sine", base * mult, base * mult * 0.998, durationMs, sampleRate, seed + Math.floor(mult * 77), {
-        attackMs: 4,
-        decayMs: 320,
-        sustain: 0.35,
-        releaseMs: 900,
-      });
-      for (let i = 0; i < n; i++) out[i] = ((out[i] ?? 0) + ((tone[i] ?? 0) as number) * amp);
+    const fc = 880 * p;
+    const fm = fc * 2.756;
+    const twoPi = Math.PI * 2;
+    const mono = new Float32Array(n);
+    let phC = 0;
+    let phM = 0;
+    const idxDecay = 28;
+    for (let i = 0; i < n; i++) {
+      const tSec = i / sampleRate;
+      const idx = 3.2 * Math.exp(-tSec * idxDecay);
+      const dC = (twoPi * fc) / sampleRate;
+      const dM = (twoPi * fm) / sampleRate;
+      phC += dC;
+      if (phC >= twoPi * 1024) phC %= twoPi;
+      phM += dM;
+      if (phM >= twoPi * 1024) phM %= twoPi;
+      const bell = Math.sin(phC + idx * Math.sin(phM));
+      const oct = Math.sin(phC * 2) * 0.12;
+      const amp = Math.exp(-tSec * 3.0);
+      const v = (bell * 0.75 + oct) * amp;
+      mono[i] = Number.isFinite(v) ? v : 0;
     }
-    const wet = applyDelay(out.slice(), sampleRate, { timeMs: 270, feedback: 0.32, mix: 0.22 });
-    for (let i = 0; i < n; i++) out[i] = ((out[i] as number) * 0.78 + (wet[i] as number) * 0.35) * 0.8;
-    return out;
+    const haas = Math.min(n - 1, Math.floor(0.009 * sampleRate));
+    const dryRHaas = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const j = i - haas;
+      dryRHaas[i] = j >= 0 ? (mono[j] as number) : 0;
+    }
+    const leftD = applyDelay(mono.slice(), sampleRate, { timeMs: 270, feedback: 0.32, mix: 0.22 });
+    const rightD = applyDelay(dryRHaas, sampleRate, { timeMs: 283, feedback: 0.32, mix: 0.22 });
+    const preL = new Float32Array(n);
+    const preR = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      preL[i] = (leftD[i] as number) * 0.8;
+      preR[i] = (rightD[i] as number) * 0.8;
+    }
+    const mixed = applyStereoReverb(preL, preR, sampleRate, 0.25);
+    fadeLastSamples(mixed.left, mixed.right, Math.floor(0.06 * sampleRate));
+    return mixed;
   }
   if (preset === "subDrop") {
-    const body = renderOscMono("sine", 110 * p, 28, durationMs, sampleRate, seed, {
+    const body = renderOscMono("sine", 115 * p, 28, durationMs, sampleRate, seed, {
       attackMs: 10,
       decayMs: 160,
       sustain: 0.75,
       releaseMs: 420,
     });
+    const left = new Float32Array(n);
+    const right = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const v = body[i] as number;
-      out[i] = v * 0.9 + Math.tanh(v * 1.6) * 0.12;
+      const s = v * 0.9 + Math.tanh(v * 1.6) * 0.12;
+      const c = Number.isFinite(s) ? s : 0;
+      left[i] = c;
+      right[i] = c;
     }
-    return out;
+    fadeLastSamples(left, right, 32);
+    return { left, right };
   }
-  // ambientPad: detuned warm chord
-  const freqs = [220 * p, 277.18 * p, 329.63 * p];
+  // ambientPad: lush cinematic Dsus2/add9
+  const freqs = [146.83 * p, 220.0 * p, 293.66 * p, 329.63 * p];
+  const rMinus = centsRatio(-6);
+  const rPlus = centsRatio(6);
+  const rPh = mkRand(0x0a1b2c3d);
+  const dryL = new Float32Array(n);
+  const dryR = new Float32Array(n);
+  const padAdsr = {
+    attackMs: Math.min(900, durationMs * 0.35),
+    decayMs: 300,
+    sustain: 0.8,
+    releaseMs: Math.min(900, durationMs * 0.35),
+  };
   for (let vi = 0; vi < freqs.length; vi++) {
     const f = freqs[vi] as number;
-    for (const det of [0.998, 1.002]) {
-      const tone = renderOscMono("saw", f * det, f * det, durationMs, sampleRate, seed + vi * 131 + Math.floor(det * 50), {
-        attackMs: Math.min(900, durationMs * 0.35),
-        decayMs: 300,
-        sustain: 0.8,
-        releaseMs: Math.min(900, durationMs * 0.35),
-      });
-      const soft = applyBiquadFilter(tone, "lowpass", 1400, 1100, sampleRate, 0.7);
-      for (let i = 0; i < n; i++) out[i] = ((out[i] ?? 0) + ((soft[i] ?? 0) as number) * 0.16);
+    const phA = rPh();
+    const phB = rPh();
+    const toneA = renderOscMono("saw", f * rMinus, f * rMinus, durationMs, sampleRate, seed + vi * 131 + 11, padAdsr, phA);
+    const toneB = renderOscMono("saw", f * rPlus, f * rPlus, durationMs, sampleRate, seed + vi * 131 + 77, padAdsr, phB);
+    for (let i = 0; i < n; i++) {
+      const a = toneA[i] as number;
+      const b = toneB[i] as number;
+      dryL[i] = (dryL[i] as number) + a * 0.14 + b * 0.05;
+      dryR[i] = (dryR[i] as number) + a * 0.05 + b * 0.14;
     }
   }
-  return out;
+  const durSec = n / sampleRate;
+  const lfoHz = 0.22;
+  const twoPiC = Math.PI * 2;
+  const cutoffAt = (t: number): number => {
+    const tSec = t * durSec;
+    return 950 + 400 * Math.sin(twoPiC * lfoHz * tSec);
+  };
+  const filt = applyBiquadStereoDynamic(dryL, dryR, "lowpass", 0.7, sampleRate, cutoffAt);
+  const mixed = applyStereoReverb(filt.left, filt.right, sampleRate, 0.28);
+  fadeLastSamples(mixed.left, mixed.right, Math.floor(0.08 * sampleRate));
+  return mixed;
 }
 
 // ---------- WAV decode ----------
@@ -1036,12 +1500,14 @@ export async function renderAudioTimeline(timeline: AudioTimeline, durationMs?: 
       if (start >= total) continue;
       if (ev.kind === "sfx") {
         const dur = ev.durationMs ?? defaultSfxDurationMs(ev.preset);
-        const mono = renderSfxPreset(ev.preset, dur, sr, ev.seed ?? hashSeed(ev.id), ev.pitch ?? 1);
-        const n = Math.min(mono.length, total - start);
+        const stereo = renderSfxPreset(ev.preset, dur, sr, ev.seed ?? hashSeed(ev.id), ev.pitch ?? 1);
+        const { l: spl, r: spr } = stereoPanGains(track.pan);
+        const n = Math.min(stereo.left.length, stereo.right.length, total - start);
         for (let i = 0; i < n; i++) {
-          const v = (mono[i] as number) * eg * tg;
-          left[start + i] = (left[start + i] as number) + v * pl;
-          right[start + i] = (right[start + i] as number) + v * pr;
+          const gl = (stereo.left[i] as number) * eg * tg * spl;
+          const gr = (stereo.right[i] as number) * eg * tg * spr;
+          left[start + i] = (left[start + i] as number) + gl;
+          right[start + i] = (right[start + i] as number) + gr;
         }
       } else if (ev.kind === "synth") {
         let mono = renderOscMono(ev.waveform, ev.freqHz, ev.endFreqHz, ev.durationMs, sr, ev.seed ?? hashSeed(ev.id), ev.adsr);
@@ -1078,10 +1544,21 @@ export async function renderAudioTimeline(timeline: AudioTimeline, durationMs?: 
   for (let i = 0; i < total; i++) {
     let l = (left[i] as number) * mg;
     let r = (right[i] as number) * mg;
-    l = Math.tanh(l);
-    r = Math.tanh(r);
+    // Transparent soft-knee limiter: linear 1:1 below 0.85, gentle compression above.
+    if (Math.abs(l) > 0.85) {
+      const al = Math.abs(l);
+      l = Math.sign(l) * (0.85 + 0.15 * Math.tanh((al - 0.85) / 0.15));
+    }
+    if (Math.abs(r) > 0.85) {
+      const ar = Math.abs(r);
+      r = Math.sign(r) * (0.85 + 0.15 * Math.tanh((ar - 0.85) / 0.15));
+    }
     if (!Number.isFinite(l)) l = 0;
     if (!Number.isFinite(r)) r = 0;
+    if (l > 1) l = 1;
+    else if (l < -1) l = -1;
+    if (r > 1) r = 1;
+    else if (r < -1) r = -1;
     left[i] = l;
     right[i] = r;
     const a = Math.max(Math.abs(l), Math.abs(r));
