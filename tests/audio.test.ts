@@ -230,3 +230,140 @@ describe("v0.3.0 audio engine", () => {
   });
 
 });
+
+describe("v0.3.3 studio DSP upgrades", () => {
+  test("ambientPad, chime, whoosh have real stereo width", async () => {
+    const { renderAudioTimeline } = await import("../src/audio.js");
+    for (const preset of ["ambientPad", "chime", "whoosh"] as const) {
+      const t = {
+        version: 1 as const,
+        sampleRate: 44100,
+        masterGain: 0.9,
+        tracks: [
+          { id: "s", gain: 1, pan: 0, muted: false as const, events: [{ id: "e1", kind: "sfx" as const, preset, startMs: 0, seed: 1234 }] },
+        ],
+      };
+      const r = await renderAudioTimeline(t);
+      let sum = 0;
+      const n = Math.min(r.left.length, r.right.length);
+      for (let i = 0; i < n; i++) {
+        const d = (r.left[i] as number) - (r.right[i] as number);
+        sum += d * d;
+      }
+      const rms = Math.sqrt(sum / Math.max(1, n));
+      expect(rms).toBeGreaterThan(1e-6);
+    }
+  });
+
+  test("all 8 presets deterministic byte-identical stereo", async () => {
+    const { SFX_PRESET_NAMES, renderAudioTimeline } = await import("../src/audio.js");
+    for (const preset of SFX_PRESET_NAMES) {
+      const mk = () => ({
+        version: 1 as const,
+        sampleRate: 44100,
+        masterGain: 0.9,
+        tracks: [{ id: "s", gain: 1, pan: 0, muted: false as const, events: [{ id: "e1", kind: "sfx" as const, preset, startMs: 0, seed: 777 }] }],
+      });
+      const a = await renderAudioTimeline(mk());
+      const b = await renderAudioTimeline(mk());
+      expect(a.left.length).toBe(b.left.length);
+      expect(Buffer.from(a.left.buffer).equals(Buffer.from(b.left.buffer))).toBe(true);
+      expect(Buffer.from(a.right.buffer).equals(Buffer.from(b.right.buffer))).toBe(true);
+    }
+  });
+
+  test("transparent limiter quiet passthrough and loud clamp", async () => {
+    const { renderAudioTimeline } = await import("../src/audio.js");
+    const quiet = {
+      version: 1 as const,
+      sampleRate: 44100,
+      masterGain: 1,
+      tracks: [
+        {
+          id: "s",
+          gain: 1,
+          pan: -1,
+          muted: false as const,
+          events: [{ id: "e1", kind: "synth" as const, waveform: "sine" as const, freqHz: 440, startMs: 0, durationMs: 400, gain: 0.5, seed: 9 }],
+        },
+      ],
+    };
+    const q = await renderAudioTimeline(quiet);
+    expect(q.peak).toBeLessThan(0.7);
+    expect(q.peak).toBeGreaterThan(0.3);
+    // Linear passthrough: peak should equal gain within 2% (no tanh squash).
+    expect(Math.abs(q.peak - 0.5)).toBeLessThan(0.02);
+    const loud = {
+      version: 1 as const,
+      sampleRate: 44100,
+      masterGain: 2,
+      tracks: [
+        {
+          id: "s",
+          gain: 2,
+          pan: 0,
+          muted: false as const,
+          events: [
+            { id: "e1", kind: "sfx" as const, preset: "impact" as const, startMs: 0, seed: 1 },
+            { id: "e2", kind: "sfx" as const, preset: "riser" as const, startMs: 100, seed: 2 },
+            { id: "e3", kind: "synth" as const, waveform: "saw" as const, freqHz: 110, endFreqHz: 440, startMs: 0, durationMs: 800, gain: 1, seed: 3 },
+          ],
+        },
+      ],
+    };
+    const l = await renderAudioTimeline(loud);
+    for (let i = 0; i < l.left.length; i++) {
+      expect(Number.isFinite(l.left[i] as number)).toBe(true);
+      expect(Number.isFinite(l.right[i] as number)).toBe(true);
+      expect(Math.abs(l.left[i] as number)).toBeLessThanOrEqual(1);
+      expect(Math.abs(l.right[i] as number)).toBeLessThanOrEqual(1);
+    }
+    expect(l.peak).toBeLessThanOrEqual(1);
+  });
+
+  test("no NaN Inf and zero-click tails for presets and waveforms", async () => {
+    const { SFX_PRESET_NAMES, renderAudioTimeline } = await import("../src/audio.js");
+    for (const preset of SFX_PRESET_NAMES) {
+      const t = {
+        version: 1 as const,
+        sampleRate: 44100,
+        masterGain: 0.9,
+        tracks: [{ id: "s", gain: 1, pan: 0, muted: false as const, events: [{ id: "e1", kind: "sfx" as const, preset, startMs: 0, seed: 42 }] }],
+      };
+      const r = await renderAudioTimeline(t);
+      for (let i = 0; i < r.left.length; i++) {
+        expect(Number.isFinite(r.left[i] as number)).toBe(true);
+        expect(Number.isFinite(r.right[i] as number)).toBe(true);
+      }
+      const n = r.left.length;
+      expect(Math.abs(r.left[n - 1] as number)).toBeLessThan(1e-4);
+      expect(Math.abs(r.right[n - 1] as number)).toBeLessThan(1e-4);
+    }
+    const waves = ["sine", "square", "saw", "triangle", "noise"] as const;
+    for (const waveform of waves) {
+      const t = {
+        version: 1 as const,
+        sampleRate: 44100,
+        masterGain: 0.9,
+        tracks: [
+          {
+            id: "s",
+            gain: 1,
+            pan: 0,
+            muted: false as const,
+            events: [{ id: "e1", kind: "synth" as const, waveform, freqHz: 330, endFreqHz: 660, startMs: 0, durationMs: 500, seed: 11 }],
+          },
+        ],
+      };
+      const r = await renderAudioTimeline(t);
+      for (let i = 0; i < r.left.length; i++) {
+        expect(Number.isFinite(r.left[i] as number)).toBe(true);
+        expect(Number.isFinite(r.right[i] as number)).toBe(true);
+        expect(Math.abs(r.left[i] as number)).toBeLessThanOrEqual(1);
+        expect(Math.abs(r.right[i] as number)).toBeLessThanOrEqual(1);
+      }
+      const n = r.left.length;
+      expect(Math.abs(r.left[n - 1] as number)).toBeLessThan(1e-3);
+    }
+  });
+});
