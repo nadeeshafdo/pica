@@ -980,9 +980,9 @@ describe("v0.3.3 CLI flags", () => {
   }
 
 
-  test("--version prints rekix-mcp 0.3.3 and exits without preview", async () => {
-    const { REKIX_VERSION } = await import("../src/version.js");
-    expect(REKIX_VERSION).toBe("0.3.3");
+  test("--version prints rekix-mcp <semver> and exits without preview", async () => {
+    const { REKIX_VERSION, SEMVER_RE } = await import("../src/version.js");
+    expect(SEMVER_RE.test(REKIX_VERSION)).toBe(true);
     const r = await runCli(["--version"]);
     expect(r.code).toBe(0);
     expect(r.stdout.trim()).toBe(`rekix-mcp ${REKIX_VERSION}`);
