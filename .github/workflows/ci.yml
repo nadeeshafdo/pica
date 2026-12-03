@@ -16,6 +16,8 @@ jobs:
       REKIX_CHROME_NO_SANDBOX: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
@@ -25,3 +27,5 @@ jobs:
       - run: bun run typecheck
       - run: bun test
       - run: bun run build
+      - name: Verify built CLI version
+        run: bun dist/index.js --version
